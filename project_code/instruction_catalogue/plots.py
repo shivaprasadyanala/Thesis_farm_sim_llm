@@ -1,4 +1,4 @@
-"""Figures for a batch: task completion, the three latency clocks, the GPU cost.
+"""Figures for a batch: task completion, the three latency clocks, the energy cost.
 
 Reads the per-episode ``_summary.json`` files of a batch folder (never the logs -
 the JSON is what the harness guarantees) and writes one set of PNGs per model:
@@ -12,22 +12,26 @@ the JSON is what the harness guarantees) and writes one set of PNGs per model:
 plus ``latency_completion.csv``, the aggregated numbers behind the figures (one
 row per model x preset x task x level).
 
-A batch that was measured with ``gpu_energy_cons.py`` carries a
-``gpu_energy_logs/`` tree next to its summaries (`gpu_logs`), and the same call
-then also writes, per model:
+A batch that was measured with ``gpu_energy_cons.py`` carries one or two energy
+trees next to its summaries - ``gpu_energy_logs/`` (`gpu_logs`, the NVML envelope)
+and ``cpu_energy_logs/`` (`cpu_logs`, the package counter) - and the same call then
+also writes, per model and per tree that has records:
 
-* ``energy`` - joules per episode, joules per point gained, and the watts the card
-  held (the run's mean, its highest sample);
-* ``energy_series`` - power and cumulative energy against the run's own clock, one
-  thin line per run, straight from the series the agent wrote.
+* ``energy`` / ``cpu_energy`` - joules per episode, joules per point gained, and
+  the watts the device held (the run's mean, its highest sample);
+* ``energy_series`` / ``cpu_energy_series`` - power and cumulative energy against
+  the run's own clock, one thin line per run, straight from the series the
+  instrument wrote.
 
-The tree is `gpu_logs.root`, so ``A_LEMS_GPU_LOGS`` moves the figures with the data;
-the energy figures are named after the sanitised model id like every other figure
-here, which is also the name of the model's folder in the tree.
+The two are drawn by the same code because their rows share every field; each
+figure says which device it is about, and the file names say it too. The trees are
+`gpu_logs.root`/`cpu_logs.root`, so ``A_LEMS_GPU_LOGS``/``A_LEMS_CPU_LOGS`` move
+the figures with the data; they are named after the sanitised model id like every
+other figure here, which is also the name of the model's folder in the tree.
 
-No energy tables are written here: ``gpu_energy_logs/`` already holds the wide
-table, the sample table and the per-cell means, and a second copy of the same
-numbers is a second copy that can disagree.
+No energy tables are written here: the trees already hold the wide table, the
+sample table and the per-cell means, and a second copy of the same numbers is a
+second copy that can disagree.
 
 Three rules the figures follow, all inherited from `results`:
 
@@ -67,9 +71,9 @@ if __package__ in (None, ""):
     # are imported through the package - whose parent folder (``project_code``)
     # must be on sys.path regardless of the working directory.
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from instruction_catalogue import gpu_logs, instructions, results
+    from instruction_catalogue import cpu_logs, gpu_logs, instructions, results
 else:
-    from . import gpu_logs, instructions, results
+    from . import cpu_logs, gpu_logs, instructions, results
 
 #: ``<repo>/experiments/instruction_catalogue`` - where the documented batch
 #: invocations write. Resolved from this file, not from the cwd, so a bare
@@ -355,21 +359,22 @@ def energy_cells(rows):
     return cells
 
 
-def collect_series(log_folder, rows):
+def collect_series(log_folder, rows, tree=gpu_logs):
     """``{run: (level, samples)}`` of the runs whose series is still in the tree.
 
-    Read through the row's own ``series`` column (`gpu_logs.series_path`) and not
-    from ``all_gpu_samples.csv``: the tidy table is a convenience a batch may skip
+    Read through the row's own ``series`` column (`tree.series_path`) and not from
+    the tidy sample table: that table is a convenience a batch may skip
     (``--no-samples``), while the copy next to the record is the evidence itself.
-    A run measured while the mount was not visible has no copy and is simply not
-    one of the lines - its joules are still in the bars.
+    ``tree`` is `gpu_logs` or `cpu_logs` - the two rows differ only in the counter
+    column their series carries. A run measured while the mount was not visible has
+    no copy and is simply not one of the lines - its joules are still in the bars.
     """
     series = OrderedDict()
     for row in rows:
-        path = gpu_logs.series_path(log_folder, row)
+        path = tree.series_path(log_folder, row)
         if not path or not os.path.isfile(path):
             continue
-        samples, _ = gpu_logs.series_rows(path)
+        samples, _ = tree.series_rows(path)
         if samples:
             series[str(row.get("run") or os.path.basename(path))] = (
                 str(row.get("level", "")), samples)
@@ -700,16 +705,26 @@ def plot_tradeoff(model, cells, path, dpi=150):
     return _save(figure, path, dpi)
 
 
-#: The three energy panels: (stat, spread used as whisker, label format, unit, title).
-ENERGY_SPECS = (("mean_energy_j", "sd_energy_j", "{:,.0f}", "joules",
-                 "energy per episode (gross draw, whisker = sd)"),
-                ("mean_j_per_point", None, "{:,.1f}", "joules per point",
-                 "energy per point gained (lower is better)"),
-                ("mean_avg_power_w", None, "{:.0f}", "watts",
-                 "mean power (bar), highest sample (tick)"))
+def energy_specs(scope="GPU"):
+    """The three energy panels: ``(stat, spread used as whisker, format, unit, title)``.
+
+    ``scope`` is ``GPU`` or ``CPU`` and only ever appears in the wording: the two
+    trees carry the same fields, so the numbers behind the two figures are computed
+    by exactly the same code and can be read side by side.
+    """
+    return (("mean_energy_j", "sd_energy_j", "{:,.0f}", "joules",
+             f"{scope} energy per episode (gross draw, whisker = sd)"),
+            ("mean_j_per_point", None, "{:,.1f}", "joules per point",
+             f"{scope} energy per point gained (lower is better)"),
+            ("mean_avg_power_w", None, "{:.0f}", "watts",
+             f"{scope} mean power (bar), highest sample (tick)"))
 
 
-def plot_energy(model, cells, path, dpi=150):
+#: The GPU panels, so a caller that predates the CPU tree needs no argument.
+ENERGY_SPECS = energy_specs("GPU")
+
+
+def plot_energy(model, cells, path, dpi=150, specs=None, scope="GPU"):
     """What an episode costs: joules, joules per point, and the watts it held.
 
     Three panels, same x axis. ``energy_j`` is the whole episode envelope - the
@@ -718,11 +733,16 @@ def plot_energy(model, cells, path, dpi=150):
     describes neither. The middle panel is the cost per point gained, the energy
     figure that stays comparable across a task a model sometimes fails; the right
     panel is the mean power the run held, with its highest sample over it, so a
-    throttled or idling card is visible next to a busy one.
+    throttled or idling device is visible next to a busy one.
+
+    ``scope``/``specs`` are what tell the two collectors' figures apart; the
+    numbers are identical fields of identical rows, so one function draws both the
+    card's and the package's cost.
 
     A cell whose attempts did not all produce a figure is annotated ``k/n``: a mean
     built from two of three runs is then visible instead of merely lower.
     """
+    specs = specs or energy_specs(scope)
     groups = list(cells)
     levels = levels_of(cells)
     step = _step(len(levels))
@@ -732,10 +752,10 @@ def plot_energy(model, cells, path, dpi=150):
                for index, level in enumerate(levels)}
 
     figure, axes = plt.subplots(1, 3, figsize=(17.5, 5.0), constrained_layout=True)
-    figure.suptitle(f"{model} - what an episode costs (mean over the repeats)",
-                    fontsize=12)
+    figure.suptitle(f"{model} - what an episode costs ({scope}, mean over the "
+                    f"repeats)", fontsize=12)
 
-    for axis, (key, spread_key, fmt, unit, title) in zip(axes, ENERGY_SPECS):
+    for axis, (key, spread_key, fmt, unit, title) in zip(axes, specs):
         recorded = False
         for level in levels:
             color = LEVEL_COLORS.get(level, "#333333")
@@ -786,20 +806,24 @@ def plot_energy(model, cells, path, dpi=150):
     return _save(figure, path, dpi)
 
 
-def plot_energy_series(model, series, path, dpi=150):
+def plot_energy_series(model, series, path, dpi=150, scope="GPU", device="card"):
     """Power and cumulative energy of every measured run, on its own clock.
 
     Two panels, one x axis (seconds since the run's first sample), because watts and
-    joules are different units: the left says how hard the card was driven, the
-    right what that added up to. A run whose right-hand line is already tall at
+    joules are different units: the left says how hard the ``device`` was driven,
+    the right what that added up to. A run whose right-hand line is already tall at
     t = 0 paid for its model load before the agent loop started; a run whose left
     line sits at the idle baseline while its episode clock runs was waiting on the
-    network, not on the GPU. Colour is the wording, so a level that costs more is
-    recognisable from run to run.
+    network, not on the ``device``. Colour is the wording, so a level that costs
+    more is recognisable from run to run.
+
+    ``scope``/``device`` only change the wording (``GPU``/``card``,
+    ``CPU``/``package``); the series of both trees has the same two columns, which
+    is why one function draws both.
     """
     levels = level_order({level for level, _ in series.values()})
     figure, axes = plt.subplots(1, 2, figsize=(14.0, 5.2), constrained_layout=True)
-    figure.suptitle(f"{model} - GPU power and cumulative energy of "
+    figure.suptitle(f"{model} - {scope} power and cumulative energy of "
                     f"{len(series)} measured run(s)", fontsize=12)
     for _run, (level, samples) in series.items():
         style = {"color": LEVEL_COLORS.get(level, "#333333"), "linewidth": 1.0,
@@ -811,7 +835,7 @@ def plot_energy_series(model, series, path, dpi=150):
         axes[1].plot(elapsed, [sample["energy_j"] for sample in samples], **style)
 
     for axis, ylabel, title in zip(axes, ("power (W)", "cumulative energy (J)"),
-                                   ("how hard the card was driven",
+                                   (f"how hard the {device} was driven",
                                     "what the episode added up to")):
         _clean(axis, ylabel)
         axis.set_title(title, fontsize=10)
@@ -860,10 +884,11 @@ def write(log_folder, out_folder=None, dpi=150):
     the sanitised model id so two models never overwrite each other.
 
     A batch that was measured with ``gpu_energy_cons.py`` also gets the energy
-    figures per model (the series one only where the runs still have their CSV); a
-    plain batch has no ``gpu_energy_logs/``, so `gpu_logs.episode_rows` returns
-    nothing and the same call draws exactly what it always drew - the energy figures
-    are additive, never a second command.
+    figures per model and per tree that has records: ``_energy.png`` for the GPU,
+    ``_cpu_energy.png`` for the package (and ``_series`` for either, where the runs
+    still have their CSV). A plain batch has no energy tree, so `episode_rows`
+    returns nothing and the same call draws exactly what it always drew - the energy
+    figures are additive, never a second command.
     """
     log_folder = os.path.abspath(log_folder)
     episodes = collect(log_folder)
@@ -872,13 +897,19 @@ def write(log_folder, out_folder=None, dpi=150):
         return []
     models = aggregate(episodes)
 
-    # Keyed by the sanitised id: the tree's folders are named with
+    # One entry per (tree, model): the two trees are separate measurements of the
+    # same episodes, so they are never merged - a model can have one and not the
+    # other, and a figure must not mix a card's joules with a package's.
+    trees = ((gpu_logs, gpu_logs.GPU), (cpu_logs, gpu_logs.CPU))
+    # Keyed by the sanitised id: the trees' folders are named with
     # `instructions.model_folder`, the summaries by whatever id the child recorded,
     # and both go through the same sanitiser the batch folder uses.
     measured = OrderedDict()
-    for row in gpu_logs.episode_rows(log_folder):
-        measured.setdefault(
-            instructions.model_folder(str(row.get("model", ""))), []).append(row)
+    for tree, layout in trees:
+        for row in tree.episode_rows(log_folder):
+            measured.setdefault(
+                (layout, instructions.model_folder(str(row.get("model", "")))),
+                []).append(row)
 
     out_folder = os.path.abspath(out_folder or os.path.join(log_folder, "figures"))
     os.makedirs(out_folder, exist_ok=True)
@@ -896,23 +927,30 @@ def write(log_folder, out_folder=None, dpi=150):
         plotted = sum(cell["n"] for levels in cells.values() for cell in levels.values())
         print(f"{model}: {plotted} episode(s), {len(cells)} preset/task "
               f"pair(s), {bars} bar(s)")
-        runs = measured.get(instructions.model_folder(model))
-        if not runs:
-            continue
-        paths.append(plot_energy(model, energy_cells(runs), f"{stem}_energy.png",
-                                 dpi=dpi))
-        series = collect_series(log_folder, runs)
-        if series:
-            paths.append(plot_energy_series(model, series,
-                                            f"{stem}_energy_series.png", dpi=dpi))
-        print(f"{model}: {len(runs)} measured run(s) with energy, "
-              f"{len(series)} with a series")
-    for key, runs in measured.items():
+        for tree, layout in trees:
+            runs = measured.get((layout, instructions.model_folder(model)))
+            if not runs:
+                continue
+            # The GPU keeps the bare names it has always had; the CPU gets the
+            # collector's name in the file, because both may sit in one folder.
+            suffix = "" if layout is gpu_logs.GPU else f"_{layout.name}"
+            paths.append(plot_energy(model, energy_cells(runs),
+                                     f"{stem}{suffix}_energy.png", dpi=dpi,
+                                     scope=layout.title))
+            series = collect_series(log_folder, runs, tree)
+            if series:
+                paths.append(plot_energy_series(
+                    model, series, f"{stem}{suffix}_energy_series.png", dpi=dpi,
+                    scope=layout.title,
+                    device="card" if layout is gpu_logs.GPU else "package"))
+            print(f"{model}: {len(runs)} measured run(s) with {layout.name} energy, "
+                  f"{len(series)} with a series")
+    for (layout, key), runs in measured.items():
         if key not in plotted_keys:
             # Not an error: a measured run whose summaries were cleaned up, or a
             # model folder that arrived after this batch's episodes were plotted.
-            print(f"note: {key} has {len(runs)} energy record(s) but no episode "
-                  f"summaries - not plotted")
+            print(f"note: {key} has {len(runs)} {layout.name} energy record(s) but "
+                  f"no episode summaries - not plotted")
     print(f"figures: {out_folder}")
     for path in paths:
         print(f"  {os.path.basename(path)}")
@@ -930,8 +968,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="plots.py",
         description="Plot task completion, the latency clocks and - for a batch "
-                    "measured with gpu_energy_cons.py - the GPU energy of a "
-                    "catalogue batch folder.")
+                    "measured with gpu_energy_cons.py - the GPU and CPU package "
+                    "energy of a catalogue batch folder.")
     parser.add_argument("--log-folder", default=DEFAULT_LOG_FOLDER,
                         help="batch folder (or one model's sub-folder) to read "
                              "(default: <repo>/experiments/instruction_catalogue)")

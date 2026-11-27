@@ -346,6 +346,57 @@ Exit codes: `0` finished (whatever the stop reason), `1` the simulation could no
 be reached, `2` unknown `--objective`, `3` the episode scores a different
 objective than the run claims.
 
+## Energy of a batch (GPU and CPU package)
+
+The instruction-catalogue batch can be wrapped in an energy envelope, one per
+episode, by `gpu_energy_cons.py` (the name predates the CPU collector):
+
+```bash
+python gpu_energy_cons.py --model all --preset normal --levels all   # GPU only
+python gpu_energy_cons.py --cpu-only --model all --limit 2           # CPU package
+python gpu_energy_cons.py --cpu --model all --resume                 # both
+```
+
+* **GPU** - measured from the host by `host_gpu_agent_nvml.py`
+  (`POST /start`, `POST /stop` around every episode), because the container cannot
+  see the card's counters. Needs `A_LEMS_TOKEN` and a running agent.
+* **CPU package** - measured *inside* the container by `measure_cpu_energy.py`,
+  from the RAPL counters (`/sys/class/powercap/intel-rapl:*`) or from
+  `perf stat -e power/energy-pkg/`. Needs one of
+
+  ```bash
+  docker run ... -v /sys/class/powercap:/sys/class/powercap:ro ...   # RAPL
+  docker run ... --cap-add=PERFMON ...                               # perf
+  ```
+
+  `--cpu-only` needs no agent and no token. If neither counter is readable the
+  driver refuses before the matrix; nothing is ever estimated from CPU time x TDP.
+  `A_LEMS_CPU_METHOD=fake` rehearses the whole pipeline with a simulated package -
+  every row is then `method=fake` and every message says `SIMULATED`.
+
+Both collectors write the *same* row fields next to the score tables, so one
+episode's GPU joules and package joules share a `run` name and can be added up:
+
+```
+<log-folder>/gpu_energy_logs/   all_gpu_logs_per_episode_per_model.csv, all_gpu_samples.csv,
+                                energy_by_cell.csv, baselines.json, <model>/<run>.{json,csv}
+<log-folder>/cpu_energy_logs/   all_cpu_logs_per_episode_per_model.csv, all_cpu_samples.csv,
+                                energy_by_cell.csv, baselines.json, <model>/<run>.{json,csv}
+```
+
+`method` says which instrument answered (`nvml_total_energy_counter`,
+`integrated_power`, `rapl_sysfs_counter`, `perf_stat_energy_pkg`, `fake`),
+`net_energy_j` is the energy above the idle baseline, and `peak_power_w` is the
+highest *sampling interval*. `plots.py` draws `_energy.png`/`_energy_series.png`
+for the GPU tree and `_cpu_energy.png`/`_cpu_energy_series.png` for the package.
+Rebuild the tables of a finished batch at any time with
+`python -m instruction_catalogue.gpu_logs <log-folder>` (`--cpu` for the other
+tree).
+
+Note what a CPU figure means: `energy-pkg` is the **whole machine package** - the
+farm simulator, the LLM client, the driver and everything else on that socket -
+not only the episode's own computation.
+
 ## Scoring: how a run is judged
 
 There is no reward model and no extra judge - the simulation scores the episode
