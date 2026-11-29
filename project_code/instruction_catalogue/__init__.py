@@ -23,6 +23,11 @@ Module map::
                    subprocess per trial, --resume/--limit/--smoke/--fail-fast
     results        the per-episode _summary.json files, aggregated into
                    results[model][task][level] plus a long-format CSV
+    gpu_logs       the energy a measured batch cost: the NVML envelope's per-run
+                   records, the wide/long tables, the raw series (``--cpu``
+                   rebuilds the CPU tree instead)
+    cpu_logs       the same tree for the CPU package - `gpu_logs` with `Layout`
+                   ``CPU`` - written by ``gpu_energy_cons.py --cpu/--cpu-only``
 
 Documented invocation (run from ``project_code``)::
 
@@ -37,6 +42,8 @@ Documented invocation (run from ``project_code``)::
 
 __all__ = [
     "cli",
+    "cpu_logs",
+    "gpu_logs",
     "instructions",
     "results",
     "runner",
