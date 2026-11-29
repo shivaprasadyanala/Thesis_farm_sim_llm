@@ -445,8 +445,12 @@ def record(log_folder, model, run, envelope, row, source=None, layout=GPU):
         if row.get("peak_power_w") in ("", None):
             row["peak_power_w"] = peak
         measured = _number(row.get("energy_j"))
-        if measured and integrated != "" and \
-                abs(measured - integrated) > 0.05 * measured:
+        # The integral is rebased to the series' own first row, and every
+        # instrument's first row is one sampling interval into the run, so that
+        # interval's joules are missing from it by construction. One sample's share
+        # is therefore not a disagreement - a bigger one is worth a look.
+        slack = measured * max(0.05, 1.25 / max(samples, 1)) if measured else 0
+        if measured and integrated != "" and abs(measured - integrated) > slack:
             print(f"      {layout.name}: series says {integrated} J, envelope says "
                   f"{measured} J - check the counter or the sampling")
     else:
