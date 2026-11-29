@@ -26,13 +26,10 @@ Module map::
     plots          the per-model figures (completion, the latency clocks, the
                    trade-off) and the energy figures of a measured batch
     gpu_logs       the GPU energy tree of a measured batch (`../gpu_energy_cons.py`)
-    cpu_logs       the CPU package tree of the same batch (``--cpu``/``--cpu-only``)
 
-The energy of a batch is measured by ``../gpu_energy_cons.py`` and written into two
-sibling trees next to the score tables - ``gpu_energy_logs/`` from the host's NVML
-agent and ``cpu_energy_logs/`` from the package counter of the machine the episode
-runs on (``../measure_cpu_energy.py``). The two share every row field, so the same
-episode can be joined across them on ``run``.
+The energy of a batch is measured by ``../gpu_energy_cons.py``, which wraps every
+episode in one NVML envelope on the host (``../host_gpu_agent_nvml.py``) and writes
+``gpu_energy_logs/`` next to the score tables.
 
 Documented invocation (run from ``project_code``)::
 
@@ -47,7 +44,6 @@ Documented invocation (run from ``project_code``)::
 
 __all__ = [
     "cli",
-    "cpu_logs",
     "gpu_logs",
     "instructions",
     "plots",
