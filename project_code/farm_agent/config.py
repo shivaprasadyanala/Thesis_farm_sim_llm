@@ -158,8 +158,9 @@ def parse_args(argv=None):
                         help="seconds to wait for one LLM reply (default 300). A turn of a "
                              "27B model over a crowded proxy - or the first turn after Ollama "
                              "evicted it - takes longer than the old 60 s, and a turn that "
-                             "times out ends the episode as `llm_error`. `ollama.keep_alive` "
-                             "in config.yaml keeps the weights loaded between turns")
+                             "times out ends the episode as `llm_error`. `LLM_RETRIES` in "
+                             "agent.py resends such a turn instead of losing the episode, so "
+                             "a reload after eviction costs time but not the run")
     parser.add_argument("--log-folder", type=str,
                         default="../experiments/test_logs_baseline_farm_sim",
                         help="folder for the .log/.png/.json artefacts")

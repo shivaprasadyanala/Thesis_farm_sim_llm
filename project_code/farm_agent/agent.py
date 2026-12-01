@@ -28,11 +28,12 @@ LLM_RETRIES = 2
 #: cheap next to the episode a failed turn throws away.
 LLM_RETRY_BACKOFF = 5.0
 
-#: History cap of both loops: the system prompt, the task and this many recent
-#: messages. A step appends one assistant turn plus one tool result, and every tool
-#: result repeats the state block, so a 60-step run outgrows the context window of
-#: the server mid-episode - the prompts of the 27B sweep reached 16-25k tokens and
-#: then died on a read timeout (`llm_error`) rather than on a clean 400.
+#: History cap of the OpenAI-compatible loops (`--vllm`, `--nvidia`) only: the
+#: system prompt, the task and this many recent messages. vLLM rejects a `tool`
+#: message that answers no preceding `tool_calls`, and a 27B prompt is paid for on
+#: every turn, so those loops keep a window. The Ollama loop sends the whole
+#: history - capping it cost the model its own recent actions, which is what the
+#: 29 Nov sweep looked like (qwen3:8b tilling the same non-plots 25 times a run).
 MAX_HISTORY_MESSAGES = 42
 
 
@@ -41,9 +42,8 @@ def trim_history(messages):
 
     vLLM rejects a `tool` message that answers no preceding `tool_calls`, so a
     window that starts in the middle of a step loses those orphan results with it.
-    Ollama accepts orphans, but both loops keep the same window so that an episode
-    of one backend stays comparable with the other. The world is not lost with
-    them: every tool result carries `current_state`.
+    Only the OpenAI-compatible loops (`--vllm`, `--nvidia`) trim; the Ollama loop
+    sends every turn, so the model never has to relearn what it already did.
     """
     if len(messages) <= MAX_HISTORY_MESSAGES:
         return messages
@@ -193,9 +193,6 @@ def run_agent(args, schemas):
             # also carries queueing and the network - and, since `chat_completion_ollama`
             # retries, it is the time of the request that answered (a failed attempt is
             # recorded with its own entry, the backoff sleep is not).
-            # The window is capped like the vLLM loop's: a 60-step history of state
-            # blocks outgrows the context Ollama serves and the turn dies on a timeout.
-            messages = trim_history(messages)
             response: ChatResponse = chat_completion_ollama(client, args.model, messages,
                                                             schemas, i)
         
