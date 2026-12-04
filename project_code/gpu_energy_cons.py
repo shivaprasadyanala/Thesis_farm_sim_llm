@@ -5,10 +5,13 @@ the catalogue. This script answers *what that costs*: the NVML agent on the host
 (``host_gpu_agent_nvml.py``) is started before every single episode and stopped
 again right after it::
 
-    POST /start?gpu=0&name=<run>   -> run id, method, path of the CSV series
+    POST /start?gpu=<index>&name=<run>  -> run id, method, path of the CSV series
     <one episode subprocess>
-    POST /stop?gpu=0               -> energy_j, avg_power_w, duration_s, method,
-                                      baseline_w and net_energy_j when known
+    POST /stop?gpu=<index>              -> energy_j, avg_power_w, duration_s, method,
+                                           baseline_w and net_energy_j when known
+
+``<index>`` is ``--gpu`` (else ``A_LEMS_GPU``, default 0): the card the envelope is
+taken on, and the card recorded next to the energy it produced.
 
 One envelope per episode is the whole point. An envelope around the batch would
 only report the energy of "300 episodes", in which a cheap model and an expensive
@@ -30,7 +33,7 @@ for its ``.log``/``_summary.json``::
 
     <model>_<preset>_seed<seed>_<task>_<level>_p<n>_r<n>
 
-The name travels to the agent as ``/start?gpu=0&name=<run>``, so the host's
+The name travels to the agent as ``/start?gpu=<index>&name=<run>``, so the host's
 evidence (``~/alems-telemetry/<run>.csv`` and ``.json``) carries the same name as
 the episode it measured, and the copy in the batch folder is a same-name duplicate
 rather than a rename. The agent answers with the name it actually used - a
@@ -81,7 +84,7 @@ Environment:
 
     A_LEMS_TOKEN         shared secret of the agent (required)
     GPU_TELEMETRY_URL    agent base URL (default http://host.docker.internal:8765)
-    A_LEMS_GPU           GPU index to measure (default 0)
+    A_LEMS_GPU           GPU index to measure, when --gpu is not given (default 0)
     GPU_TELEMETRY_DIR    mount point of ~/alems-telemetry (default /telemetry)
     A_LEMS_BASELINE_S    idle baseline before the matrix, 0 = off (default 10)
     A_LEMS_GPU_LOGS      root of the log tree (default <log-folder>/gpu_energy_logs)
@@ -89,6 +92,7 @@ Environment:
 Usage (from ``project_code``, like the batch it wraps)::
 
     python gpu_energy_cons.py --dry-run
+    python gpu_energy_cons.py --gpu 1 --model all --repeats 3
     python gpu_energy_cons.py --vllm --levels all --repeats 3
     python gpu_energy_cons.py --model all --limit 2 --resume
 
@@ -373,6 +377,60 @@ def build_args(argv=None):
     return argv
 
 
+def pop_gpu(argv):
+    """``--gpu N`` out of argv: a collector flag, not a batch flag.
+
+    The index selects which card the NVML agent samples - it is sent as ``?gpu=``
+    on every ``/start``, ``/stop`` and ``/baseline`` - so it never reaches an
+    episode: `runner.build_command` forwards a fixed flag list, and the parser in
+    `instruction_catalogue.cli` describes the batch, not the envelope around it.
+    Taking it out here keeps ``--help``, ``--dry-run`` and the ``--list-*``
+    previews working with the flag, and keeps it out of the argv handed on.
+
+    Accepts ``--gpu 1`` and ``--gpu=1``; absent means ``A_LEMS_GPU`` decides, so
+    the behaviour without the flag is exactly the old behaviour. Returns
+    ``(argv without the flag, index or None)``.
+    """
+    rest, index = [], None
+    args = list(argv)
+    while args:
+        arg = args.pop(0)
+        if arg == "--gpu":
+            if not args:
+                raise SystemExit("gpu_energy_cons.py: --gpu needs an index, "
+                                 "e.g. --gpu 1")
+            arg = "--gpu=" + args.pop(0)
+        if arg.startswith("--gpu="):
+            value = arg[len("--gpu="):].strip()
+            if not value.lstrip("+-").isdigit():
+                raise SystemExit(
+                    "gpu_energy_cons.py: --gpu must be an integer index of the "
+                    "measured card, e.g. --gpu 0 or --gpu 1 (got %r)" % value)
+            index = int(value)
+        else:
+            rest.append(arg)
+    return rest, index
+
+
+def set_gpu(index):
+    """Point this batch's envelopes at GPU ``index``; ``None`` keeps the default.
+
+    The index is a module-level constant because every envelope of the batch
+    should measure the same card, and because `gpu_collector`, the ``/stop``
+    failure hint and `collector_preflight` all read it from there. Setting it
+    once, before the matrix runs, is what makes ``--gpu`` mean "this batch".
+    """
+    global GPU
+    if index is None:
+        return GPU
+    if index < 0:
+        raise SystemExit(
+            "gpu_energy_cons.py: --gpu is the index of the measured card and cannot "
+            "be negative (got %d)" % index)
+    GPU = int(index)
+    return GPU
+
+
 # ---------------------------------------------------------------- the batch
 
 
@@ -406,7 +464,7 @@ def measure_one(args, trial):
         "run": run, "model": trial.model, "task": trial.task, "level": trial.level,
         "prompt_index": trial.prompt_index, "repeat": trial.repeat,
         "seed": trial.seed, "preset": trial.preset, "objective": trial.objective,
-        "seconds": "", "exit_code": "", "stop_reason": "",
+        "seconds": "", "exit_code": "", "stop_reason": "", "gpu": GPU,
         "episode_log": gpu_logs.label(
             os.path.join(trial.folder(args.log_folder, args.group_models),
                          f"{run}.log"), args.log_folder),
@@ -481,10 +539,13 @@ def main(argv=None):
     """Resolve the matrix, check the agent, then one envelope per episode."""
     os.chdir(runner.PROJECT_CODE)   # the cwd of an episode: relative paths agree
     farm_config.load_config()
-    raw = build_args(argv)
+    raw, gpu = pop_gpu(build_args(argv))
+    set_gpu(gpu)                    # before anything reads GPU, help included
     if any(arg in ("-h", "--help") for arg in raw):
         print("gpu_energy_cons.py: the flags below are the batch's - every episode "
               "runs inside a GPU collector envelope")
+        print(f"  --gpu N: the card the agent measures (default 0, now {GPU}); "
+              "overrides A_LEMS_GPU")
         print("  collector: GPU_TELEMETRY_URL, A_LEMS_TOKEN, A_LEMS_GPU, "
               "GPU_TELEMETRY_DIR, A_LEMS_BASELINE_S")
         print("  logs: A_LEMS_GPU_LOGS (root of the energy tree, default "

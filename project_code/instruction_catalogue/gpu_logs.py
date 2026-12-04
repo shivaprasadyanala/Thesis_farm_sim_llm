@@ -104,13 +104,17 @@ LEVEL_ORDER = {"direct": 0, "indirect": 1, "implicit": 2}
 #: ``j_per_point``/``j_per_llm_call`` are the derived efficiencies a model
 #: comparison is actually about, so they are materialised here once instead of
 #: being recomputed - slightly differently - in every notebook.
+#: ``gpu`` is the card the envelope was taken on (``--gpu`` of
+#: ``gpu_energy_cons.py``, else ``A_LEMS_GPU``): the watts of one card are not the
+#: watts of another, so a folder measured on two of them has to say which row came
+#: from where. Runs recorded before the column existed carry ``""``.
 EPISODE_FIELDS = (
     "run", "model", "task", "level", "prompt_index", "repeat", "seed", "preset",
     "objective",
     "exit_code", "stop_reason", "seconds", "episode_time", "points", "completed",
     "llm_calls", "tool_calls", "input_tokens", "output_tokens",
     "energy_j", "net_energy_j", "avg_power_w", "peak_power_w", "duration_s",
-    "baseline_w", "method", "samples", "j_per_point", "j_per_llm_call",
+    "baseline_w", "gpu", "method", "samples", "j_per_point", "j_per_llm_call",
     "gpu_run_id", "start_utc", "stop_utc",
     "series", "host_csv", "episode_log",
 )
