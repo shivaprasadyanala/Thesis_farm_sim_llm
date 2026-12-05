@@ -79,6 +79,7 @@ Harvesting only fills the silo — money arrives when you **sell**.
 farm_sim/
 ├── server.js              Express: static client, /api/v1/*, legacy protocol, SSE, ticker
 ├── runner.js              headless episodes + metrics (shared with the golden tests)
+├── audit_event_loss.js    replay a harness log, count the events that never got rendered
 ├── sim/
 │   ├── config.js          every tunable: world size, presets, weather tables, reasons
 │   ├── rng.js             seeded mulberry32 + FNV-1a digest
@@ -474,6 +475,42 @@ runs a simple farmer (fill can → water dry plots → harvest → sell), `--pol
 idle` does nothing. `--csv out.csv` writes the daily table. The runner is also
 what the golden tests reuse, so the numbers in a paper and the numbers in the
 tests come from the same policy.
+
+## Event-window audit
+
+An observation carries the six newest events (`sim.observe({ events: 6 })` from the action
+routes) and the Python harness renders three of them (`rendering.state_to_text`). The world
+keeps ticking meanwhile, so events that pile up during one turn never reach the agent.
+`audit_event_loss.js` measures that: it replays a recorded harness log - every `tool call:`
+line gives a tool, its JSON arguments and the wall-clock gap that became farm ticks - or a
+policy run, and counts per observation which events made it through.
+
+```
+$ node audit_event_loss.js --log ../experiments/.../_implicit_p3_r2.log
+Qwen_..._implicit_p3_r2  steps= 61 gap= 23.3t/127t ticks= 1424 world=  25 shown=  14
+  dropped=   4 (   16%) payload_only=  3 only_in_event=  0 overflow=  1
+    robot_water        total=  6 shown=  3 dropped=  3 rovers line (task/battery) + plot moisture
+    weather            total=  9 shown=  4 dropped=  1 weather label/temp/rain in the header ...
+    events per observation (batch:count) 0:23 1:35 2:2 3:2 7:1
+```
+
+* `gap` - farm ticks between two tool calls (the model's thinking time; 2 ticks per real
+  second at `tick_ms` 500), `p90` next to it; `@xN` marks `--gap-scale N`.
+* `world` - events that were not the agent's own action echo; `shown` the ones that were in
+  the three rendered lines at some observation; `dropped` the ones that never were.
+* `payload_only` - dropped from the text but still inside the six events the state carried.
+* `only_in_event` - dropped events whose fact is not readable anywhere else in the state
+  (`FOOTPRINTS` maps each type to its state footprint). Only `spoilage` and `robot_idle`
+  map to `null`: `kg_spoiled` is in `metrics` and rendered nowhere, and a rover that ran
+  dry shows its task, not the reason. `weather_alert` is *not* in that set - it announces
+  the day that just started and the header prints that label and temperature all day.
+* `overflow` - observations where more than three events had accumulated.
+
+The same event during an `advance` is not lost: that reply lists every event of the jump in
+`data.events`. `--gap-scale 10` stretches the recorded thinking time (same action sequence,
+ten times the farm time per step) - how a slower model is simulated without one - and
+`--policy care --gap 20 --steps 40` runs it model-free. `--json out.json` writes the rows.
+`npm run audit -- --log <episode>.log` is the same entry point.
 
 ## Tests
 

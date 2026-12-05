@@ -44,10 +44,30 @@ ollama:
   # the reasoning qwen3:8b and the 27B need for the plot geometry: 307 -> 23
   # output tokens per call and 42 -> 3 completed episodes out of 135.
   think: null
-  # KV-cache size. `null` sends no `options` at all and keeps the server default.
-  # The Ollama loop sends the whole history now, so pin this if an episode outgrows
-  # the server's context window.
-  num_ctx: null
+  # KV-cache size, sent as `options.num_ctx` on every `/api/chat`. Pinned, because
+  # the loop below resends the whole history and the server's default is neither
+  # known to this harness nor recorded in the artefacts: with the key left `null`
+  # the window is whatever the host happens to load (`/api/ps` reported 8192 for
+  # qwen3.8:27b on 5 Dec, 100000 on the next load), and a prompt past it is cut at
+  # the *front* by Ollama - the system prompt and the task go first, silently (the
+  # recurring `Prompt evaluation time` jump 0.2 s -> 10 s in `qwen3:8b` episodes,
+  # first at ~step 45, is that shift).
+  #
+  # `num_ctx` is the window of every model, `num_ctx_per_model` overrides it for the
+  # ids it names. What the recorded episodes need (`final ~= 2*mean - start`, mean
+  # `total_input_tokens / no_of_llm_calls` extrapolated to `--max-steps 60`): start
+  # prompt 3.5-5.5k, then ~600-1100 tokens per step (a full state snapshot per tool
+  # call), ~1.1-1.8k per step when a reasoning trace is echoed back.
+  #   gemma4:26b / nemotron-3-nano:4b / qwen3:8b   worst ~58k   -> 65536 covers them
+  #   gpt-oss:20b                                 worst ~67k   -> 70000
+  #   qwen3.8:27b                                 worst ~98k   -> 100000
+  # The peak prompt plus the longest generation has to fit, which is why the two
+  # big ones are not cut closer; a wider window is KV-cache VRAM the smaller models
+  # would have to share.
+  num_ctx: 65536
+  num_ctx_per_model:
+    "gpt-oss:20b": 70000
+    "qwen3.8:27b": 100000
 
 # OpenAI-compatible server used by `--vllm` (vLLM behind the DGX proxy). The
 # model id is the one the server lists under /v1/models - `--model` still wins,

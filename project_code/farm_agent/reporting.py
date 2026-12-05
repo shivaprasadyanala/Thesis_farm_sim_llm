@@ -11,6 +11,7 @@ import numpy as np
 
 from . import runtime
 from .api import refresh_state
+from .config import ollama_num_ctx
 from .rendering import state_to_text
 
 logger = logging.getLogger(__name__)
@@ -213,6 +214,16 @@ def summarise_run(args, stem):
     print(f"stop reason: {runtime.stop_reason or 'unknown'}")
     logger.info(f"stop reason: {runtime.stop_reason or 'unknown'}")
 
+    # The context window the episode ran in is a property of the envelope, like
+    # `llm_backend`, and it is the one thing that decides whether a long episode
+    # was really *seen* by the model: the Ollama loop resends the whole history, so
+    # a prompt past `num_ctx` is cut at the front (system prompt and task first) and
+    # no other field of this summary shows it. Per model (`ollama.num_ctx` with
+    # `ollama.num_ctx_per_model` on top), i.e. the number the request carried.
+    # `None` for `--vllm` / `--nvidia`, whose request has no `options` at all.
+    num_ctx = (ollama_num_ctx(args.model) if getattr(args, "backend", "ollama") == "ollama"
+               else None)
+
     summary = {
         "model": args.model,
         "base_url": runtime.base_url,
@@ -223,6 +234,7 @@ def summarise_run(args, stem):
         "days_played": runtime.state["time"]["day"],
         "tick": runtime.state["tick"],
         "max_steps": args.max_steps,
+        "num_ctx": num_ctx,
         "stop_reason": runtime.stop_reason,
         "max_advance_ticks": runtime.MAX_ADVANCE_TICKS,
         "objective": objective,

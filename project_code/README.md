@@ -133,7 +133,8 @@ OpenAI-compatible servers:
 | `server_urls.ollama_url` | Ollama host for the default loop (`http://hal9000.skim.th-owl.de:11430`) |
 | `ollama.keep_alive` | `/api/chat` field: how long the weights stay loaded (`"24h"`, `-1` = forever). Without it Ollama unloads after five idle minutes and the reload is charged to the next turn's `--llm-timeout` |
 | `ollama.think` | `false` asks the template to skip the reasoning trace (the `/api/chat` twin of `vllm.enable_thinking`); `null` sends nothing |
-| `ollama.num_ctx` | KV-cache size for `/api/chat`; `null` leaves the server default |
+| `ollama.num_ctx` | KV-cache size sent as `options.num_ctx`; pinned to `65536`, because the Ollama loop resends the whole history (~3.5-5.5k start prompt, ~600-1100 tokens per step) and a prompt past the window is cut at the front by Ollama. Recorded in every `_summary.json` |
+| `ollama.num_ctx_per_model` | per-model overrides of that default, keyed by the exact `--model` id: `gpt-oss:20b` → `70000` and `qwen3.8:27b` → `100000` (their recorded episodes reached ~67k/~98k), the other three stay at `65536` |
 | `vllm.base_url` / `nvidia.base_url` | OpenAI-compatible endpoint used by `--vllm` / `--nvidia` |
 | `vllm.api_key` / `nvidia.api_key` | bearer key for those endpoints (any placeholder is fine if the proxy needs none) |
 | `vllm.model` / `nvidia.model` | model id used when that flag is passed without `--model` |
@@ -229,8 +230,9 @@ already answers `is_complete: true` and the loop stops on the same step.
   `sell_price` / seasons from `/api/v1/config`, can size, silo, rovers), the
   objective with its progress and reward, the objective arithmetic
   (`served.objective_plan_to_text`: how much is still missing and which crop
-  closes it), the `CURRENT STATE` digest, and the tool catalogue with the
-  docstrings from `tools.py`.
+  closes it), the `CURRENT STATE` digest, and a `Tools available:` catalogue -
+  the *server's* descriptions, not the `tools.py` docstrings (see
+  [Tools](#tools)).
 * **Every tool reply** - the JSON above; the next turn's `status` line is
   authoritative, a failure always carries a machine-readable `reason`.
 * **Every observation** (`rendering.state_to_text`): day/season/clock, weather,
@@ -238,6 +240,226 @@ already answers `is_complete: true` and the loop stops on the same step.
   progress + reward, the `budget:` line (steps left, days to the deadline,
   advance cap), rovers, an ASCII field grid with the worked plots, and the last
   events.
+
+## Tools
+
+The action surface belongs to the server, not to the harness: `GET /api/v1/tools`
+serves `../farm_sim/sim/tools.js`, `tools.fetch_tool_schemas()` turns it into Ollama
+schemas and raises if the server advertises a name `tools.available_tools` cannot
+execute, and `prompt.build_system_message` prints those same descriptions as its
+`Tools available:` block. The table below is a reading aid, so where it disagrees
+with `GET /api/v1/tools` the server is right and the table is stale.
+
+`tile` is `[x, y]` (the schema also accepts `{x, y}` and a plot id like `"p07"`)
+and may be omitted for every plot action except `till`: it then means the plot
+the farmer stands on or faces. Only `move_to.tile`, `till.tile`,
+`plant_crop.crop`, `buy.crop`, `sell.crop` and `dispatch.task` are marked
+required. Plot actions reach 1 tile, `collect_water` 1 tile from the tank
+`(3,10)`, `buy`/`sell` 2 tiles from the silo `(5,4)`, and `rest` refills
+completely within 1 tile of the farmhouse `(2,6)`.
+
+| tool | arguments (`*` = required) | what happens | cost |
+| --- | --- | --- | --- |
+| `move` | `dir`* (up/down/left/right, or one of `dx`/`dy`) | one tile, no pathfinding (`BLOCKED`, `OUT_OF_BOUNDS`); with neither arg it is `BAD_ARGS` | 1 energy |
+| `move_to` | `tile`*, `steps` (max tiles this call) | A* walk; the server answers `NO_PATH`/`NO_ENERGY` instead of a silent `steps: 0` | 1 energy/tile |
+| `till` | `tile`* | empty plot -> tilled (`ALREADY_TILLED`, `OCCUPIED`) | 4 energy |
+| `plant_crop` | `crop`*, `tile` | one seed onto a tilled, empty plot (`NOT_TILLED`, `NO_SEEDS`) | 3 energy, 4 for corn |
+| `water` | `tile` | `water_per_action` litres out of the can into the soil - 4 L, one moisture band (`CAN_EMPTY`) | 4 L + 2 energy |
+| `collect_water` | `liters` (default: fill) | fill the can at the tank (`NOT_AT_TANK`, `TANK_EMPTY`) | - |
+| `harvest` | `tile` | ripe crop into the silo (`NOT_READY`, `SILO_FULL`); grade from care, health and weeds | 3-5 energy (tomato 3, wheat/rice 4, corn 5) |
+| `clear` | `tile` | drop a dead or unwanted crop; the tilth stays, so re-plant at once | 2 energy |
+| `weed` | `tile` | weeds to 0 (`NOTHING_TO_DO` when there are none) | 2 energy |
+| `treat` | `tile` | blight gone (`NOTHING_TO_DO` when healthy) | $4 + 2 energy |
+| `fertilize` | `tile` | fertility +0.3 (`NOTHING_TO_DO` at 0.95) | $6 + 3 energy |
+| `scan` | `radius` (0-8, default 2) | moisture, stage and `needs_water` of the plots in range | - |
+| `inspect` | `tile` | one tile or plot in detail; the read that still answers through fog | - |
+| `buy` | `crop`*, `qty` (default 1) | seeds at the silo (`NO_MONEY`) | $4-7 per seed |
+| `sell` | `crop`*, `kg` (default: all), `contract` | silo -> money; the only call that moves `earned` (`NOTHING_TO_DO` when the silo has none) | - |
+| `dispatch` | `task`* (`water`/`charge`/`recall`), `robot` | one rover on that task; it then refills, waters and recharges on its own | - |
+| `rest` | - | +25 energy anywhere, **full** at the farmhouse (`NOTHING_TO_DO` when rested) | - |
+| `advance` | `minutes`/`ticks` (1 tick = 12 min) | server fast-forward plus the harness clamp: at most `--max-advance-ticks` (120 = 1 day) and never past the deadline | one step |
+
+Two rules are enforced in the wrapper rather than in the schema, so they cannot be
+read off `GET /api/v1/tools`: `advance` is clamped before the request is sent (and
+`fetch_tool_schemas` appends that cap to the description, because the model
+trusted the schema over the prompt and read a 480-tick request as four days), and
+`move` rejects a direction outside `MOVE_DIRECTIONS` locally - a typo answers
+`BAD_ARGS` without spending a server round trip. The `rest` description in
+`../farm_sim/sim/tools.js` still says 35 energy while `actions.js` restores 25 and
+refills completely only at the farmhouse: the one description that is wrong today.
+
+### The sequence each task needs
+
+The catalogue has no opinion on order, and the loop runs a turn's calls exactly in
+the order the model asked for them, so there is no script to copy - but the three
+objectives do fix which calls have to happen in which order, and
+`check_api.run_scripted_check` drives exactly that shape for one plot under
+`--check-api`: `move_to` -> `till` -> `plant_crop` -> `collect_water` -> `water`
+-> `advance` in half-day steps (watering whenever `needs_water` shows) ->
+`harvest` -> `move_to` the silo -> `sell`.
+
+| task group | world / objective | reference sequence |
+| --- | --- | --- |
+| `plant_crop_water_task` | `easy` / `starter_easy` - 2 cropped and watered plots, day 8, $40 | per plot: `move_to` -> `till` -> `plant_crop` (wheat) -> `move_to` the tank -> `collect_water` -> `move_to` -> `water`, twice. The second `water` is the call that ends the episode, because `watered` only counts an irrigation made *after* planting |
+| `harvest_crop_task` | `normal` / `harvest_normal` - 3 harvests before day 10, $60 | 3 x (`move_to` -> `till` -> `plant_crop` -> `water`), then a loop of `advance` half-days with `water` (and a tank trip) whenever `needs_water`, `weed`/`treat` when the plot reports them, then `harvest` x3 - wheat asks for 3.5 days of growth (less at this preset's 1.25x, more under weeds and drought), which fits a day-10 deadline but not a single `advance` |
+| `harvest_crop_earn_money_task` | `hard` / `profit_hard` - $150 earned and 4 harvests before day 18, $100 | as above, plus `move_to` the silo -> `sell` after *every* harvest (the money half counts `sell` proceeds and 2 %/day spoilage eats an unsold silo), `buy` the next seed out of those proceeds, and `dispatch` a rover on `water` - the can holds 12 L here, three waterings per trip |
+
+`reporting.CORRECT_SEQ` (`till`, `plant_crop`, `collect_water`, `water`,
+`harvest`, `sell`) is the milestone order those sequences produce: the summary
+reports the index of each first occurrence as `step_order` and whether they are
+strictly increasing.
+
+## Time passes while the model thinks
+
+The episode is not turn-based. `server.js` ticks the world on its own timer (`TICK_MS`
+500 ms) whether or not an agent is connected, and every tick runs the pipeline in
+`sim/loop.js`: weather, evapotranspiration, soil moisture, crop growth / stress / death
+(`crop.killCrop` on `drought_stress` or `poor_health`), rover work, spoilage, the daily
+weed and blight rolls, and the objective check that fails the episode once `day >
+deadline_day`. `TICKS_PER_DAY` 120 and `MINUTES_PER_TICK` 12 turn that into **one in-game
+day per 60 s of wall clock**, which has three consequences worth stating separately.
+
+* **Latency is farm time.** Generation happens while the world runs, so a slow model does
+  not get the same episode at a lower speed - it gets a different world. A 60 s
+  `--llm-timeout` is one free day. Measured over recorded `.log` files replayed with
+  `../farm_sim/audit_event_loss.js`, the time between two tool calls averaged 2.3-47 ticks
+  (1.2-23 s) and reached 127 ticks (63 s) at p90: one step of the budget costs anything
+  from 2 % of a day to a full one, which is a model- and hardware-dependent confound in
+  every cross-model table.
+* **The world is read N+2 times, never at a turn boundary.** Once at reset (or via
+  `refresh_state()` under `--no-reset`, `episode.py`), once per executed action (the state
+  comes back with the reply, `POST /api/v1/action?...include_state=1` in `tools.py`), and
+  once at the summary (`reporting.summarise_run`). Between two turns the loop reads
+  nothing: the next request carries the last state the server returned, and everything the
+  world did in the meantime is discovered at the next observation, through the state block
+  only.
+* **The event channel is a three-line tail.** The state echoed back with an action carries
+  the six newest events (`server.js`, `sim.observe({ events: 6 })`) and
+  `rendering.state_to_text` prints `events[-3:]`. `GET /api/v1/state` defaults to 12, the
+  world log keeps 250 (`sim/systems/events.js`), and `advance` is the one action that
+  narrates itself in full: its reply's `data.events` lists every event of the jump
+  (`sim/index.js`). A deliberate fast-forward therefore loses nothing; only time that
+  passes while the model is thinking competes for the window. There is no `drought` event
+  either - drought is pure moisture mechanics that surfaces as `crop_died
+  (drought_stress)`.
+
+What that window costs, replayed over 10 recorded episodes (`node
+../farm_sim/audit_event_loss.js --log <episode>.log`, `@xN` = the recorded thinking time
+multiplied by N):
+
+| replay | preset | steps | mean / p90 gap | non-own events | shown | dropped from the text | still in the 6-event payload | only in the event |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `Qwen_Qwen3_8-27B_easy_seed1` | easy | 60 | 20.3 / 27 t | 14 | 11 | 0 | 0 | 0 |
+| `google_gemma-4-26B-A4B-it_easy_seed1` | easy | 57 | 13.9 / 12 t | 13 | 8 | 0 | 0 | 0 |
+| `gemma4_26b_hard_seed1` | hard | 52 | 6.4 / 7 t | 54 | 7 | 0 | 0 | 0 |
+| `qwen3_8_27b_normal_seed4_..._direct_p2_r4` | normal | 85 | 6.1 / 13 t | 65 | 32 | 1 (1.5 %) | 1 | 0 |
+| `qwen3_8_27b_hard_seed5_..._indirect_p1_r5` | hard | 36 | 46.8 / 86 t | 44 | 22 | 5 (11.4 %) | 5 | 0 |
+| `Qwen_Qwen3_8-27B_normal_seed2_..._implicit_p3_r2` | normal | 61 | 23.3 / 127 t | 25 | 14 | 4 (16 %) | 3 | 0 |
+| the same episode, `@x3` | normal | 61 | 47.5 / 240 t | 58 | 33 | 7 (12.1 %) | 3 | 0 |
+| the same episode, `@x10` | normal | 61 | 94.1 / 240 t | 99 | 56 | 26 (26.3 %) | 17 | 0 |
+| `qwen3_8_27b_hard_seed5_..._indirect_p1_r5`, `@x3` | hard | 36 | 100.8 / 240 t | 78 | 39 | 20 (25.6 %) | 14 | 0 |
+| the same episode, `@x10` | hard | 36 | 165.4 / 240 t | 70 | 52 | 8 (11.4 %) | 8 | 0 |
+
+`shown` counts the events that were inside the three rendered lines at some observation,
+`dropped` the ones that never were, `still in the 6-event payload` the subset of the drops
+the harness had already received and threw away, and `only in the event` the drops whose
+fact is readable nowhere else in the state.
+
+Reading it honestly:
+
+* **What is dropped is the head of a burst.** Only events newer than the third-newest at
+  the moment of the next observation survive, and a later observation only shows newer
+  events, so an event that falls out is gone for good. That happens when more than three
+  events land in one gap: at `@x10`, 10 of 61 observations carried more than three, one of
+  them twelve. The model-free policy run makes the cliff plain - `--policy care --preset
+  hard --gap 40 --steps 20` put nine events into one observation, of which five weather
+  turns and one weed alert were never shown (6 of its 10 non-own events, 60 %).
+* **Most of it is recoverable without touching the server.** 43-100 % of the dropped events
+  (75-100 % at the latency the runs actually recorded) were still inside the six the payload
+  already carried - the renderer is what throws them away, and `robot_water` (a rover
+  watering a 25-plot field) is the bulk of it. A longer gap does not stay cheap: past about
+  20 s per turn events start falling out of the six as well, which is why the `@x3` and
+  `@x10` rows recover proportionally less.
+* **Facts with a footprint in the state survive their event.** `crop_died` is `X` in the
+  grid plus `DEAD (drought_stress)` in the plot line, `disease`/`weeds` are flags,
+  `crop_ready` is `READY`, the objective shows `[complete]`/`[failed]`, rovers have a
+  task/battery line. A death only becomes unexplainable if a `clear` removes the plot
+  between two observations.
+* **What is lost outright is the numeric, not the forecast.** `weather_alert` was counted
+  as unrecoverable here until the `normal` sample below showed otherwise: the alert
+  announces the day that just started (`weather.js` fires it on `newDay`, for the type
+  already chosen), and the header prints that label and temperature all day, with `frost`
+  and `forecast` travelling in the payload. That leaves `spoilage` (`kg_spoiled` is in
+  `metrics`, rendered nowhere) and `robot_idle` (a rover whose tank ran dry - the rovers
+  line shows the task, not the reason) as the only event types with no footprint at all.
+  Neither occurred in the ten replays above, so nothing in this table was lost outright.
+* **The expensive failure is not a missing message but a missing reason to act.** The plot
+  line is the fact; the event was only the hint. What the drift really costs is unaccounted
+  farm time - the 60 s-timeout day, the 26 % of events at `@x10` - which lands in
+  `days_played` and in the score without appearing anywhere else in the trace.
+
+### Does the loss reach the outcome? The `normal` preset
+
+The ten replays say what the window costs. They cannot say whether that cost reaches the
+score, because a replay puts the recorded actions back into a fresh world - it measures
+information availability, not causation. The `normal` preset can be asked of the summaries
+instead: its 56 recorded episodes here (`experiments/qwen3_8_27b` plus the `normal` runs of
+`experiments/test_logs_baseline_farm_sim`) replay to 1,269 observations and 832 world
+events, and each one joins to its own `_summary.json`.
+
+| normal, 56 episodes | |
+| --- | --- |
+| world events / observations | 832 / 1,269 |
+| printed in the rendered state | 306 (37 %) |
+| narrated by `advance`'s own `data.events` | 484 (58 %) |
+| dropped from the text | 42 (5.0 %), 36 of them still in the 6-event payload |
+| dropped with no footprint anywhere else in the state | 0 |
+| observations that carried more than three events | 90 (7.1 %) |
+
+By type, dropped of total: `robot_water` 30 of 412, `weather` 6 of 146, `crop_ready` 3 of 64,
+`disease` 1 of 32, `weeds` 1 of 13, `weather_alert` 1 of 16 - and none of the 100
+`robot_dispatch`, 39 `objective_complete`, 7 `spoilage` or 2 `objective_failed` events.
+
+* **The channel is mostly bypassed, not strained.** 58 % of what happens in a `normal`
+  episode arrives inside an `advance` reply - crops take days to ripen, so the model steps
+  the clock instead of taking single turns - and the three-line window only competes for the
+  ordinary turns, which are dominated by `robot_water` chatter (30 of the 42 drops).
+* **Every dropped decision still has a printed footprint.** In
+  `..._normal_seed3_harvest_crop_task_direct_p2_r3` two of the three `crop_ready` events were
+  dropped, and the model still announces "All 3 crops are READY to harvest!" before harvesting
+  them: the plot line prints `READY to harvest` (`rendering.describe_plot`) and the footer
+  counts `ripe plots: n`, neither of which depends on the event. The run completed with three
+  harvests and 78.16 points. `normal` works a handful of plots, far below
+  `plots_to_text(max_details=8)`, so no plot line is truncated either.
+* **What fails in `normal` is the clock, not the message.** 39 of 56 episodes completed (4 ran
+  out of steps, 11 ended on an `llm_error`); 2 hit the deadline - `objective_failed` with 3
+  plots planted and 0 harvests, at tick 1215 and 1182 on day 11 against "before the end of day
+  10". Both had spent four whole-day `advance` calls on the clock: 480 ticks via `minutes:
+  1440` clamped to `max_advance_ticks`, 456 via `ticks: 120` three times and then 96. The
+  budget alone rarely expires this objective - these 56 episodes averaged 18.6 ticks per step
+  and 6.1 days played, median 4 - but a third of the budget spent waiting is enough. The
+  events were not.
+* **The score correlation is anti-causal.** Episodes with at least one drop completed 80 %
+  (12 of 15, mean 90.8 points), episodes with none 68 % (28 of 41, mean 65.4): drops follow
+  longer, busier episodes, and longer episodes had more time to harvest. What the window
+  costs is only measurable with the A/B in step 1 below, not with a replay.
+
+### What the harness would change
+
+Four options, cheapest first. None of them is implemented yet: this is the plan for the
+next iteration, not a description of the current code.
+
+| step | change | where | fixes |
+| --- | --- | --- | --- |
+| 1 | render the delta: print `last events` as the six the payload carries instead of the three the renderer kept, and say how many were dropped, so the 75-100 % already received stop being thrown away - then run the same episodes with and without it, the A/B the audit cannot give | `rendering.state_to_text` | the cheap half of the loss, no server change |
+| 2 | let the action route take the window size (`?events=N`, default stays 6) so a caller can trade payload size for recall | `server.js` | the 2-15 % that ages out of the six |
+| 3 | make the clock a choice: `--tick-ms` and a paused mode where `advance` is the only way time passes, so latency stops being farm time | `server.js`, `sim/loop.js` | the confound itself - one episode becomes reproducible |
+| 4 | record the confound even if nothing else changes: ticks per step in `_summary.json` next to `days_played`, plus the ticks and events each `advance` produced | `reporting` | makes the next cross-model table honest, even if 3 is never taken |
+
+Order: 1 and 4 now - they only make the trace honest and cost a few lines - then 2 with the
+next server bump, and 3 before the next measurement campaign. If 3 is not taken, every table
+should report ticks per step next to points, because a model that answers slower is also a
+model that farmed fewer days.
 
 ## Module map
 

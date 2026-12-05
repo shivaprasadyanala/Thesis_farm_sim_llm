@@ -68,7 +68,7 @@ def llm_transient_error(error):
     return isinstance(status, int) and status in (429, 500, 502, 503, 504)
 
 
-def ollama_request_extras():
+def ollama_request_extras(model=None):
     """The optional `/api/chat` fields of the `ollama:` block of config.yaml.
 
     Three fields the harness never sent, each optional (`None` = send nothing):
@@ -77,7 +77,9 @@ def ollama_request_extras():
       and the reload is charged to the *next* turn's `--llm-timeout`;
     * `think` - `false` keeps a reasoning model from spending the turn (and the
       timeout) on hidden tokens;
-    * `num_ctx` - pins the KV cache instead of leaving the size to the server.
+    * `num_ctx` - pins the KV cache instead of leaving the size to the server;
+      `ollama.num_ctx` is the default, `ollama.num_ctx_per_model` overrides it for
+      the ids it names, so the window depends on `model`.
     """
     extras = {}
     keep_alive = ollama_keep_alive()
@@ -86,7 +88,7 @@ def ollama_request_extras():
     think = ollama_think()
     if think is not None:
         extras["think"] = bool(think)
-    num_ctx = ollama_num_ctx()
+    num_ctx = ollama_num_ctx(model)
     if num_ctx:
         extras["options"] = {"num_ctx": int(num_ctx)}
     return extras
@@ -134,7 +136,7 @@ def chat_completion_ollama(client, model, messages, schemas, step):
     `chat_completion` below already gives the vLLM/NIM path for
     `chat_template_kwargs`.
     """
-    extras = ollama_request_extras()
+    extras = ollama_request_extras(model)
     # Most specific request first, then one field less at a time, then none:
     # `think` is the field an old server is likeliest to reject, `keep_alive` the
     # one it must have known longest, so the order only decides how much is

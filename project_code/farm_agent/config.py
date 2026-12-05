@@ -109,12 +109,31 @@ def ollama_think():
     return ollama_config().get("think")
 
 
-def ollama_num_ctx():
-    """`ollama.num_ctx` - KV-cache size, put into the request's `options`.
+def ollama_num_ctx(model=None):
+    """`ollama.num_ctx` for `model` - KV-cache size, put into the request's `options`.
+
+    `ollama.num_ctx` is the window every model gets; `ollama.num_ctx_per_model`
+    overrides it for the model ids it names, because one window does not fit the
+    whole bench: the recorded `gpt-oss:20b` and `qwen3.8:27b` episodes ran past 65k
+    (the 27B up to ~98k), while 65536 covers `gemma4:26b`, `nemotron-3-nano:4b` and
+    `qwen3:8b` - and every extra token of window is KV-cache VRAM the smaller models
+    would have to share. Called with the run's `--model`, so the summary can record
+    what the episode actually used.
 
     `None`/`0` sends no options and lets the server pick its own default.
     """
-    return ollama_config().get("num_ctx")
+    block = ollama_config()
+    overrides = block.get("num_ctx_per_model") or {}
+    if model:
+        # `qwen3:8b` and `qwen3:8b:latest` are the same model to Ollama.
+        name = str(model).strip()
+        if name.endswith(":latest"):
+            name = name[: -len(":latest")]
+        for key in (name, str(model).strip()):
+            value = overrides.get(key)
+            if value is not None and int(value) > 0:
+                return int(value)
+    return block.get("num_ctx")
 
 
 def llm_endpoint(args):

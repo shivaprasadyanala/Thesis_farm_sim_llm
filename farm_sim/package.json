@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test test/",
-    "sim": "node runner.js"
+    "sim": "node runner.js",
+    "audit": "node audit_event_loss.js"
   },
   "dependencies": {
     "express": "^5.2.1"
