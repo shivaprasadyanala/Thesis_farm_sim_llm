@@ -160,7 +160,13 @@ def objective_plan_to_text():
     it had never called `sell`. The gap is therefore stated against the progress
     counter, together with the sales each crop needs and the cycles that still fit
     before the deadline.
+
+    With `--objective-visibility hidden` this returns ``""``: the target, the gap
+    and the crops that close it are the objective restated in numbers, i.e. the
+    same leak as the objective line itself.
     """
+    if not runtime.OBJECTIVE_VISIBLE:
+        return ""
     progress = ((runtime.state or {}).get("objective") or {}).get("progress") or {}
     if "earnings" not in progress and "harvests" not in progress:
         return ""

@@ -48,6 +48,47 @@ def build_system_message(current, schemas, task):
     plan_text = objective_plan_to_text()
     minutes_per_tick = runtime.MINUTES_PER_TICK
     minutes_per_day = runtime.MINUTES_PER_DAY
+    # `--objective-visibility` decides how much of the goal the harness states.
+    # `hidden` (the default) is the instruction-only condition: the objective line,
+    # its progress counters, the deadline, the reward and the PLAN arithmetic are
+    # the four places this prompt used to restate the `--task` instruction, so a
+    # bullet about them would restate it too. `shown` keeps the pre-ablation text
+    # byte for byte - the recorded instruction-catalogue runs are that arm.
+    visible = runtime.OBJECTIVE_VISIBLE
+    if visible:
+        goal_note = (
+            "        - The task above is the objective the server scores. Keep calling one tool after\n"
+            "        another until the state reports `objective ...` complete; the episode ends when\n"
+            "        the objective completes or misses its deadline. Do not idle or explore for its\n"
+            "        own sake while the objective is open.")
+        money_note = (
+            "        The money half of the objective counts `sell` proceeds, not the balance in your\n"
+            "        wallet, so produce left in the silo earns nothing.")
+        budget_note = (
+            "        - Every observation ends with a `budget:` line: your steps left and the in-game\n"
+            "        days left before the deadline. Water the plots before you advance and spend steps\n"
+            "        on the objective rather than on recovering from a wasted walk.")
+        deadline_clause = "never runs past the objective deadline and "
+        objective_block = (
+            f"        objective [{status}] {objective['id']}: {objective['text']}\n"
+            f"        progress {json.dumps(objective['progress'])} | "
+            f"deadline day {objective['deadline_day']} | reward ${objective['reward']}\n"
+            f"        {plan_text}\n")
+    else:
+        goal_note = (
+            "        - The task above is the whole instruction: nothing restates it and no snapshot\n"
+            "        will report progress towards it. Work out from the field, the silo, your wallet\n"
+            "        and the clock what it asks for, and keep calling one tool after another until you\n"
+            "        judge it done. Do not idle or explore for its own sake.")
+        money_note = (
+            "        Selling is the only way produce becomes money: what sits in the silo is worth\n"
+            "        nothing yet, and money already spent is gone.")
+        budget_note = (
+            "        - Every observation ends with a `budget:` line: the steps you have left. Water the\n"
+            "        plots before you advance and spend steps on useful work rather than on recovering\n"
+            "        from a wasted walk.")
+        deadline_clause = ""
+        objective_block = ""
     return f"""
         you are a farm agent controlling one farmer in a server-authoritative farm game.
 
@@ -55,10 +96,7 @@ def build_system_message(current, schemas, task):
         {task}
 
         IMPORTANT.
-        - The task above is the objective the server scores. Keep calling one tool after
-        another until the state reports `objective ...` complete; the episode ends when
-        the objective completes or misses its deadline. Do not idle or explore for its
-        own sake while the objective is open.
+{goal_note}
         - One tool call does one action; the server is the only source of truth, so read the
         state that comes back with every result and never assume an action worked.
         - Tiles are [x, y] with x in 0..{world['w'] - 1} and y in 0..{world['h'] - 1}.
@@ -80,8 +118,7 @@ def build_system_message(current, schemas, task):
         spend: the cash for the next round of seed is the cash from the last sale, so as soon
         as a harvest lands in the silo `move_to` a tile within 2 of the silo
         ({silo[0]},{silo[1]}) and `sell` it - before tilling, planting or buying anything else.
-        The money half of the objective counts `sell` proceeds, not the balance in your
-        wallet, so produce left in the silo earns nothing.
+{money_note}
         - Your starting wallet is {wallet_text}. Seed costs $4-7 each, so read `money` in the
         snapshot before a `buy`: a purchase you cannot afford answers NO_MONEY and costs you
         the step. Plant the seed you already hold first - it is already paid for - then buy
@@ -93,7 +130,7 @@ def build_system_message(current, schemas, task):
         - Crops take {crop_days_span()} in-game days to ripen (per-crop table below). Use
         `advance` (ticks, 1 tick = {minutes_per_tick:g} minutes, {minutes_per_day:g}
         minutes = 1 day) instead of waiting, then check the plot again. One call moves at
-        most a day of farm time, never runs past the objective deadline and costs one of
+        most a day of farm time, {deadline_clause}costs one of
         your steps, so a 3-day wait is 3 calls.
         - {season_note}, and the first line of every snapshot names the one you are standing
         in. A crop only grows in the seasons listed in its row above, and it grows slower as
@@ -103,9 +140,7 @@ def build_system_message(current, schemas, task):
         - Harvests come from plots: a crop you did not plant cannot be harvested. Cover every
         plot your seeds, money and energy allow - till, plant and water a block of them in one
         trip - and re-plant a plot during the same visit in which you harvested it.
-        - Every observation ends with a `budget:` line: your steps left and the in-game
-        days left before the deadline. Water the plots before you advance and spend steps
-        on the objective rather than on recovering from a wasted walk.
+{budget_note}
         - Managed actions spend energy; `rest` at the farmhouse refills it. A walk that
         cannot take a single step fails with NO_ENERGY instead of doing nothing.
         - A failed action answers status "false" plus a `reason` (TOO_FAR, NO_PLOT,
@@ -118,10 +153,7 @@ def build_system_message(current, schemas, task):
         rocks block movement: {', '.join(f"({rock['tile'][0]},{rock['tile'][1]})" for rock in current['obstacles'])}
         {crop_economics_to_text()}
         {can_text}, silo {current['silo']['capacity_kg']} kg, rovers: {rovers}
-        objective [{status}] {objective['id']}: {objective['text']}
-        progress {json.dumps(objective['progress'])} | deadline day {objective['deadline_day']} | reward ${objective['reward']}
-        {plan_text}
-
+{objective_block}
         CURRENT STATE (authoritative snapshot, refreshed after every action):
         {state_to_text(current)}
 

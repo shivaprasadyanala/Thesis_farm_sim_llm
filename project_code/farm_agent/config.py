@@ -167,6 +167,20 @@ def parse_args(argv=None):
     parser.add_argument("--task", type=str, default=DEFAULT_TASK,
                         help="task text given to the model and stored in the sim "
                              "(default: the objective the preset assigns)")
+    # The ablation switch. `hidden` is the default because the harness used to
+    # restate the goal on every turn (objective line, progress counters, deadline,
+    # reward, PLAN arithmetic, `budget:` deadline, two nudge messages), which made an
+    # instruction-understanding experiment measure the prompt instead of the
+    # instruction. `shown` reproduces the prompt the recorded runs used.
+    parser.add_argument("--objective-visibility", type=str, default="hidden",
+                        choices=["hidden", "shown"],
+                        help="whether the model is told the goal the server scores: "
+                             "'hidden' (default) leaves the --task instruction as the "
+                             "only statement of the goal (no objective line, progress, "
+                             "deadline, reward or PLAN arithmetic; a goal-agnostic "
+                             "`session:` counter line is printed instead), 'shown' "
+                             "restores the pre-ablation prompt. Scoring, stopping and "
+                             "the summary are the same either way")
     # 60, not 50: the recorded `hard` episode's critical path was 54 steps (plant
     # day 1 -> two corn harvests -> carry -> two `sell`s -> the second wheat
     # harvest -> its sale) and it ended at step 50 holding $167 of unsold produce,

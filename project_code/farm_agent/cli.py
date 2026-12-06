@@ -21,6 +21,10 @@ def main(argv=None):
     args = config.parse_args(argv)
     runtime.base_url = config.resolve_base_url(args)
     runtime.MAX_ADVANCE_TICKS = args.max_advance_ticks
+    # The experimental condition, set before anything can build a prompt or an
+    # observation: `hidden` (default) keeps the goal out of every text the model
+    # reads, so the instruction is the only channel to it.
+    runtime.OBJECTIVE_VISIBLE = args.objective_visibility == "shown"
 
     print(f"farm-sim: {runtime.base_url}")
     print(f"model: {args.model or '(none - check-api)'} @ {config.llm_endpoint(args)}")
@@ -79,6 +83,10 @@ def main(argv=None):
     runtime.MAX_STEPS = args.max_steps
     print(f"step budget: {runtime.MAX_STEPS} LLM step(s), reported in every observation")
     logger.info(f"step budget: {runtime.MAX_STEPS} LLM step(s), reported in every observation")
+    print(f"objective visibility: {args.objective_visibility}"
+          + ("" if runtime.OBJECTIVE_VISIBLE else
+             " (the instruction is the only statement of the goal)"))
+    logger.info(f"objective visibility: {args.objective_visibility}")
 
     if args.check_api:
         started = time.time()
@@ -91,8 +99,10 @@ def main(argv=None):
     schemas = tools.fetch_tool_schemas()
     print(f"tools from the server: {[entry['function']['name'] for entry in schemas]}")
     logger.info(f"tools from the server: {[entry['function']['name'] for entry in schemas]}")
-    print(f"initial state:\n{rendering.state_to_text(runtime.state)}")
-    logger.info(f"initial state:\n{rendering.state_to_text(runtime.state)}")
+    # The console is not the model: the operator wants to know which goal the
+    # episode scores even in the `hidden` condition.
+    print(f"initial state:\n{rendering.state_to_text(runtime.state, include_objective=True)}")
+    logger.info(f"initial state:\n{rendering.state_to_text(runtime.state, include_objective=True)}")
 
     started = time.time()
     # Ollama keeps its own loop; both OpenAI-compatible backends (`--vllm` and

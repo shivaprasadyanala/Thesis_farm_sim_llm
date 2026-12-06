@@ -64,10 +64,22 @@ def resolve_task(args):
     the system prompt, the first user message and the HUD all agree with the
     objective the server scores. Without this the prompt's task block was empty
     and the model only saw the objective buried in the state dump.
+
+    Under `--objective-visibility hidden` the tail sentence ("the episode ends when
+    the objective is complete, it fails after day N") is appended only when the goal
+    is visible: it names the deadline. A run that passes no `--task` at all has no
+    instruction left, so it says so loudly instead of pretending to be an
+    instruction-only episode - the objective prose is the only text there is.
     """
     if args.task:
         return args.task
     objective = runtime.state.get("objective") or {}
     text = objective.get("text") or runtime.state.get("task") or "farm the field"
+    if not runtime.OBJECTIVE_VISIBLE:
+        print("warning: no --task given - the objective prose is the only instruction "
+              "and it is handed to the model verbatim (not an instruction-only episode)")
+        logger.warning("no --task given under --objective-visibility hidden: "
+                       f"falling back to the objective text {text!r}")
+        return text
     deadline = objective.get("deadline_day", "?")
     return f"{text} The episode ends when the objective is complete (it fails after day {deadline})."

@@ -82,6 +82,7 @@ a conda env in `my_env/`):
 | `--list-objectives` | - | print the server's objective catalogue and each preset's default, then exit |
 | `--seed` | `1` | RNG seed of the episode (weather, market, plot draw); `(seed, actions)` fully determines a run |
 | `--task` | the objective text | rewrites the instruction wording; the objective stays what is scored |
+| `--objective-visibility` | `hidden` | `hidden` makes the `--task` text the only statement of the goal: the objective line, its progress/deadline/reward, the PLAN arithmetic and the days-to-the-deadline half of the `budget:` line are dropped from the prompt and from every observation, and a goal-agnostic `session:` counter takes their place; `shown` is the pre-ablation rendering byte for byte, and the 675-episode catalogue is that arm |
 | `--max-steps` | `60` | LLM steps; the remaining budget is printed in every observation |
 | `--llm-timeout` | `300` | seconds per LLM reply; 60 s was too short for a 27B turn over a crowded proxy (a turn that times out ends the episode as `llm_error`). A transport failure is retried twice (5 s, 10 s) before the turn is given up, and `ollama.keep_alive` keeps the weights loaded between turns |
 | `--max-advance-ticks` | `120` | cap on one `advance` (120 ticks = 1 game day, `0` = off); also capped at the objective deadline |
@@ -240,6 +241,21 @@ already answers `is_complete: true` and the loop stops on the same step.
   progress + reward, the `budget:` line (steps left, days to the deadline,
   advance cap), rovers, an ASCII field grid with the worked plots, and the last
   events.
+
+That is the `--objective-visibility shown` rendering, the arm the 675-episode
+catalogue was recorded on. The default `hidden` makes the `--task` text the only
+channel to the goal: the objective line, its progress counter, the deadline, the
+reward, the `served.objective_plan_to_text` arithmetic and the "days to the
+deadline" half of the `budget:` line disappear from the system prompt and from
+every observation, and a goal-agnostic `session:` line
+(`rendering.session_progress_to_text`: harvests, kg harvested, kg sold, earned,
+spent) takes their place. That tally deliberately omits `score`, `reward` and
+`objective_completed`, because
+`score = earned + 8*harvests + 0.5*kg_harvested + 50*objective_completed` encodes
+the objective's own targets; the step budget, the advance cap and the clamp note
+stay, because they describe the step and not the goal. The episode is still
+scored and the objective is still recorded in `_summary.json` (`objective`,
+`objective_visible`), so the two arms stay comparable after the fact.
 
 ## Tools
 
@@ -563,6 +579,7 @@ objective overwrites the previous artefacts - pass `--tag` for such a sweep.
 | --- | --- |
 | `model`, `llm_backend`, `base_url`, `preset`, `seed`, `task`, `days_played`, `tick` | what was run, on which server (`llm_backend`: `ollama`, `vllm` or `nvidia`) |
 | `objective_requested`, `objective` | what was asked for vs. what the episode reports (`id`, `text`, `deadline_day`, `reward`, `progress`, `is_complete`, `is_failed`) |
+| `objective_visible` | `false` under `--objective-visibility hidden`: the objective, its progress, the deadline and the reward never reached the model; a summary written before the flag existed has no key and was rendered `shown` |
 | `metrics` | the server's counters **and `score`** - see [Scoring](#scoring-how-a-run-is-judged) |
 | `points_gained` | `metrics.score` - the number to put in a results table |
 | `points_gained_object` | `objective_completed`, `harvests`, `kg_harvested`, `kg_sold`, `earned`, `spent`, `crops_died` |

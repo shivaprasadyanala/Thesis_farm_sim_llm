@@ -334,6 +334,22 @@ available_tools = {
 }
 
 
+def advance_cap_note(per_call):
+    """The cap sentence appended to the server's `advance` description.
+
+    The server advertises `advance` with no cap, and the model trusts the schema
+    over the prompt: it kept asking for 480 ticks (4 days) and read the answer as
+    "4 days passed". Stating the cap here is what the model actually reads. The
+    deadline half of the sentence is dropped under `--objective-visibility hidden`
+    (the cap itself still applies - it is just not named).
+    """
+    deadline = ("never past the objective deadline, and "
+                if runtime.OBJECTIVE_VISIBLE else "")
+    return (f" Capped: one call moves at most {runtime.MAX_ADVANCE_TICKS} ticks "
+            f"({per_call:.0f} farm day), {deadline}costs one step - a 3-day wait is "
+            "3 calls, so water dry plots before waiting.")
+
+
 def fetch_tool_schemas():
     """Read the tool catalogue from the server and convert it to Ollama tools.
 
@@ -363,10 +379,7 @@ def fetch_tool_schemas():
         for entry in schemas:
             if entry["function"]["name"] == "advance":
                 entry["function"]["description"] = (
-                    f"{entry['function']['description']} Capped: one call moves at most "
-                    f"{runtime.MAX_ADVANCE_TICKS} ticks ({per_call:.0f} farm day), never past the "
-                    "objective deadline, and costs one step - a 3-day wait is 3 calls, so "
-                    "water dry plots before waiting.")
+                    entry["function"]["description"] + advance_cap_note(per_call))
     missing = [entry["function"]["name"] for entry in schemas
                if entry["function"]["name"] not in available_tools]
     if missing:

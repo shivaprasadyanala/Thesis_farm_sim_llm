@@ -164,6 +164,19 @@ def chat_completion_ollama(client, model, messages, schemas, step):
     raise last_error
 
 
+def nudge_message(task_text):
+    """The reminder sent when a turn asked for no tool at all.
+
+    Under `--objective-visibility hidden` it repeats the instruction and nothing
+    else: "the objective is still open" is the harness stating the goal, which is
+    exactly what that condition removes.
+    """
+    if runtime.OBJECTIVE_VISIBLE:
+        return ("You did not call a tool and the objective is still open: "
+                f"{task_text} Call exactly one tool now.")
+    return f"You did not call a tool: {task_text} Call exactly one tool now."
+
+
 def run_agent(args, schemas):
     # The prompt and the first user turn both carry the task; `--task` overrides
     # it, otherwise it is the objective this preset assigns (never empty, which is
@@ -310,8 +323,7 @@ def run_agent(args, schemas):
                     break
                 messages.append({
                     'role': 'user',
-                    'content': ("You did not call a tool and the objective is still open: "
-                                f"{task_text} Call exactly one tool now."),
+                    'content': nudge_message(task_text),
                 })
 
             if (runtime.state.get("objective", {}).get("is_complete")
@@ -581,8 +593,7 @@ def run_agent_openai(args, schemas):
                     break
                 messages.append({
                     'role': 'user',
-                    'content': ("You did not call a tool and the objective is still open: "
-                                f"{task_text} Call exactly one tool now."),
+                    'content': nudge_message(task_text),
                 })
 
             if (runtime.state.get("objective", {}).get("is_complete")

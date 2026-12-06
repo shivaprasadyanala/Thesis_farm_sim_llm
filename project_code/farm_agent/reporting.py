@@ -209,8 +209,10 @@ def summarise_run(args, stem):
         print("llm tool failed")
 
     print("final state:")
-    print(state_to_text(runtime.state))
-    logger.info("final state:\n" + state_to_text(runtime.state))
+    # `include_objective=True`: the log is read by a human, so it keeps naming the
+    # goal even when the episode ran in the `hidden` condition.
+    print(state_to_text(runtime.state, include_objective=True))
+    logger.info("final state:\n" + state_to_text(runtime.state, include_objective=True))
     print(f"stop reason: {runtime.stop_reason or 'unknown'}")
     logger.info(f"stop reason: {runtime.stop_reason or 'unknown'}")
 
@@ -229,6 +231,10 @@ def summarise_run(args, stem):
         "base_url": runtime.base_url,
         "preset": runtime.state["preset"],
         "objective_requested": args.objective or "preset default",
+        # The condition the episode ran under (`--objective-visibility`). Two runs on
+        # the same world/goal are only comparable when this agrees, and it is the one
+        # field a resumed or re-analysed episode must not have to guess.
+        "objective_visible": runtime.OBJECTIVE_VISIBLE,
         "seed": runtime.state["seed"],
         "task": runtime.state["task"],
         "days_played": runtime.state["time"]["day"],

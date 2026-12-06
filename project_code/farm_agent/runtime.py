@@ -18,7 +18,7 @@ import requests
 #: `config.yaml` as a dict. Loaded once by `farm_agent.config.load_config`
 #: (kept here because the Ollama URL in `server_urls` is read from several
 #: modules).
-config_data = {}
+config_data = {"enable_thinking":True}
 
 # ---------------------------------------------------------------------------
 # HTTP layer - the only way this harness touches the game
@@ -83,3 +83,13 @@ stop_reason = ""           # how the last episode ended (written to the summary)
 #: `farm_agent.objectives.load_objective_catalogue`.
 objective_catalog = []
 preset_objectives = {}
+
+#: Whether the model is *told* what it is scored on (`--objective-visibility`).
+#: This is an experimental condition, not a cosmetic flag. ``False`` (the default,
+#: `hidden`) keeps the objective line, its progress counters, its deadline, its
+#: reward and the PLAN arithmetic out of the system prompt and out of every
+#: observation, so the instruction handed in as `--task` is the only statement of
+#: the goal; ``True`` (`shown`) reproduces the prompt the recorded
+#: instruction-catalogue runs used. The episode is scored, stopped and summarised
+#: the same either way - only what the model reads changes.
+OBJECTIVE_VISIBLE = False

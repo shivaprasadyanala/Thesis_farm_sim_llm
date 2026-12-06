@@ -53,7 +53,10 @@ def budget_to_text():
     if runtime.MAX_STEPS > 0:
         parts.append(f"{max(0, runtime.MAX_STEPS - runtime.STEPS_USED)} of "
                      f"{runtime.MAX_STEPS} step(s) left")
-    remaining = ticks_until_deadline()
+    # The days-to-the-deadline half is the objective's, so it is only stated when
+    # the objective is visible: `--objective-visibility hidden` leaves the step
+    # budget as the only number the harness hands over.
+    remaining = ticks_until_deadline() if runtime.OBJECTIVE_VISIBLE else None
     if remaining is not None:
         days = remaining * runtime.MINUTES_PER_TICK / runtime.MINUTES_PER_DAY
         deadline = (runtime.state.get("objective") or {}).get("deadline_day")
@@ -78,7 +81,10 @@ def clamp_advance(requested):
     to_deadline = ticks_until_deadline()
     if to_deadline is not None and (limit is None or to_deadline < limit):
         limit = to_deadline
-        source = f"objective deadline (day {runtime.state['objective']['deadline_day']})"
+        # The clamp is the deadline either way; under `--objective-visibility
+        # hidden` the note must not name it, so it says "the episode" instead.
+        source = (f"objective deadline (day {runtime.state['objective']['deadline_day']})"
+                  if runtime.OBJECTIVE_VISIBLE else "the end of the episode")
     if limit is None or requested <= limit:
         return requested, ""
     allowed = max(0, limit)

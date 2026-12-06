@@ -3,14 +3,48 @@
 Every observation handed to the model is this module's output, so the wording,
 the ordering (budget before the map, map before the events) and the ASCII field
 grid are part of the experiment: changing them changes what the model sees.
+
+With `--objective-visibility hidden` (the default) the objective line - status,
+label, prose, progress counters, deadline and reward - is replaced by a
+goal-agnostic ``session:`` line, so the model still sees what its own actions have
+done without being told what it is being scored on.
 """
 
 import json
 
-from . import budget
+from . import budget, runtime
 
 #: One letter per crop for the ASCII field grid.
 CROP_LETTERS = {"wheat": "W", "rice": "R", "corn": "C", "tomato": "T"}
+
+#: The `metrics` counters the hidden condition still reports, as
+#: ``(key, template)``. `reward`, `objective_completed` and `score` are absent on
+#: purpose: `score = earned + 8*harvests + 0.5*kg_harvested + 50*objective_completed`
+#: is the objective's own targets in disguise, and the other two are its payout.
+SESSION_COUNTERS = (
+    ("harvests", "{} harvest(s)"),
+    ("kg_harvested", "{} kg harvested"),
+    ("kg_sold", "{} kg sold"),
+    ("earned", "${} earned"),
+    ("spent", "${} spent"),
+)
+
+
+def session_progress_to_text(metrics):
+    """``session: 1 harvest(s), 4 kg harvested, ...`` - the farmer's own tally.
+
+    In the hidden condition this replaces the objective's `progress` counter. The
+    instruction says what to aim for and nothing restates it, so the model has to
+    judge for itself whether it is done - which it can only do if the snapshot
+    reports what it has done so far. Nothing in this line names the goal, its
+    deadline, its reward or the score derived from them.
+    """
+    if not isinstance(metrics, dict):
+        return ""
+    parts = [template.format(f"{metrics[key]:g}")
+             for key, template in SESSION_COUNTERS
+             if isinstance(metrics.get(key), (int, float))]
+    return ("session: " + ", ".join(parts)) if parts else ""
 
 
 def describe_plot(plot):
@@ -85,14 +119,23 @@ def plots_to_text(current, max_details=8):
     return "\n".join(lines)
 
 
-def state_to_text(current):
+def state_to_text(current, include_objective=None):
     """Compact digest of the observation handed to the model after every action.
 
-    Ends with the field map and a ``budget:`` line (steps left, game days to the
-    deadline, per-call advance cap) - see `farm_agent.budget.budget_to_text`.
+    Ends with the field map and a ``budget:`` line (steps left, per-call advance
+    cap, plus the game days to the deadline when the objective is visible) - see
+    `farm_agent.budget.budget_to_text`.
+
+    ``include_objective`` defaults to `runtime.OBJECTIVE_VISIBLE`, i.e. the
+    `--objective-visibility` condition. The operator console passes ``True`` so its
+    logs keep naming the goal the episode is scored on; the model only gets the
+    objective when the condition says so, and otherwise gets the goal-agnostic
+    ``session:`` counter line instead (see `session_progress_to_text`).
     """
     if not current:
         return "  (state not loaded yet)"
+    if include_objective is None:
+        include_objective = runtime.OBJECTIVE_VISIBLE
     player = current["player"]
     clock = current["time"]
     weather = current["weather"]
@@ -101,7 +144,7 @@ def state_to_text(current):
     market = current.get("market", {})
 
     silo_items = ", ".join(f"{name} {item['kg']} kg" for name, item in silo["items"].items()) or "empty"
-    status = "complete" if objective["is_complete"] else "failed" if objective["is_failed"] else "open"
+    session_line = session_progress_to_text(current.get("metrics"))
 
     lines = [
         f"day {clock['day']} {clock['season']} {clock['clock']} | weather {weather['label']} "
@@ -118,10 +161,20 @@ def state_to_text(current):
         "rocks: " + ", ".join(f"({rock['tile'][0]},{rock['tile'][1]})"
                               for rock in current.get("obstacles", [])),
         "prices: " + ", ".join(f"{name} ${price}" for name, price in market.get("prices", {}).items()),
-        f"objective [{status}] {objective['label']}: {objective['text']} | "
-        f"progress {json.dumps(objective['progress'])} | deadline day {objective['deadline_day']} | "
-        f"reward ${objective['reward']}",
     ]
+
+    # The objective line is the goal restated on every single turn, so it is only
+    # printed when the condition makes it visible; the hidden condition prints the
+    # farmer's own tally instead and leaves the instruction to say what to aim for.
+    if include_objective:
+        status = ("complete" if objective["is_complete"]
+                  else "failed" if objective["is_failed"] else "open")
+        lines.append(
+            f"objective [{status}] {objective['label']}: {objective['text']} | "
+            f"progress {json.dumps(objective['progress'])} | deadline day {objective['deadline_day']} | "
+            f"reward ${objective['reward']}")
+    elif session_line:
+        lines.append(session_line)
 
     # Budget before the map: the recorded `hard` run spent steps 45-49 of its 50 on
     # energy recovery and the `normal` run burned nine `advance` calls without
