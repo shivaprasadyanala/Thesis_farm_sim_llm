@@ -91,7 +91,8 @@ def _finalise(results):
 #: are deliberately separate: `time_taken_mean` is one server action,
 #: `llm_time_taken_mean` is one chat completion, `episode_time` is the whole loop.
 ROW_FIELDS = ("model", "backend", "task", "level", "prompt_index", "repeat",
-              "seed", "preset", "objective", "points", "completed", "stop_reason",
+              "seed", "preset", "objective", "objective_visibility", "points",
+              "completed", "stop_reason",
               "llm_calls", "tool_calls", "time_taken_mean", "llm_time_taken_mean",
               "episode_time", "days_played", "summary", "prompt")
 
@@ -163,6 +164,13 @@ def collect(trials, log_folder, group_models=True):
             for name in CELL_LISTS:
                 cell[name].append(None)
         else:
+            # The condition the child ran under. Summaries written before
+            # `--objective-visibility` existed have no `objective_visible` field and
+            # every one of those episodes told the model the goal, so `shown` is the
+            # honest default - and the reason an old CSV must not be pooled with new
+            # `hidden` runs without adding this column.
+            row["objective_visibility"] = ("shown" if summary.get("objective_visible", True)
+                                           else "hidden")
             metrics = summary.get("metrics") or {}
             tool_calls = summary.get("no_of_tool_calls")
             if not tool_calls:

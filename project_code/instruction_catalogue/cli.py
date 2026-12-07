@@ -123,6 +123,15 @@ def build_parser():
     run.add_argument("--max-advance-ticks", type=int, default=120,
                      help="cap one `advance` call at this many ticks (120 = one day, "
                           "0 = no cap)")
+    run.add_argument("--objective-visibility", type=str, default="hidden",
+                     choices=["hidden", "shown"],
+                     help="whether each episode tells the model the goal the server "
+                          "scores: `hidden` (default) leaves the catalogue instruction "
+                          "as the only statement of the goal (no objective line, "
+                          "progress, deadline, reward or PLAN arithmetic; a "
+                          "goal-agnostic `session:` counter line instead), `shown` "
+                          "reproduces the prompt of the recorded runs. Recorded in "
+                          "every summary and in the `objective_visibility` CSV column")
     run.add_argument("--trial-timeout", type=float, default=0.0,
                      help="hard wall-clock cap per episode in seconds (0 = off; a "
                           "stuck backend then hangs the batch)")

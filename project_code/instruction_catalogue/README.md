@@ -46,7 +46,11 @@ Default goal/world per task group (`--preset`/`--objective-map` override):
 
 Prompts are passed **verbatim** via `--task` (they are data, not prompts to
 rewrite); `--task` only changes the instruction text - the server scores the
-objective, which is why the child verifies `--objective` after the reset.
+objective, which is why the child verifies `--objective` after the reset. With
+the default `--objective-visibility hidden` the prompt is also the *only* channel
+to the goal: no objective line, progress counter, deadline, reward or PLAN
+arithmetic reaches the model anywhere else, so a level that fails to name the
+goal in its own wording fails for that reason and nothing else.
 
 ## Artefacts
 
@@ -76,9 +80,12 @@ Per batch, in the root:
   batch folder (`Qwen_Qwen3_8-27B/<stem>_summary.json`), and `group_models`
   records the layout.
 * `_catalogue_<backend>_seed<seed><tag>.csv` - long format, one row per episode
-  (model, task, level, prompt index, repeat, seed, points, completed, stop reason,
-  LLM/tool calls, seconds per LLM request, seconds per tool call, seconds per
-  episode, days played, summary path, prompt text).
+  (model, task, level, prompt index, repeat, seed, preset, objective, objective
+  visibility, points, completed, stop reason, LLM/tool calls, seconds per LLM
+  request, seconds per tool call, seconds per episode, days played, summary path,
+  prompt text). `objective_visibility` is read back from the child's summary, and
+  a summary without the key counts as `shown` - never pool those rows with
+  `hidden` ones.
 * `--smoke` names them `_catalogue_smoke_...`, so a scripted check never overwrites
   a real aggregate.
 
@@ -125,6 +132,7 @@ latencies, `<stem>_llm_latency.png` the model latencies.
 | `--flat-logs` | one flat folder instead of one sub-folder per model (`--resume` follows the layout either way) |
 | `--url`, `--vllm`, `--nvidia` | as for one episode (default: Ollama, `config.yaml`) |
 | `--max-steps`, `--llm-timeout`, `--max-advance-ticks` | passed to every episode |
+| `--objective-visibility {hidden,shown}` | passed to every episode; `hidden` (default) keeps the goal in the `--task` text alone, `shown` restores the objective line, progress, deadline, reward and the PLAN arithmetic (the rendering the 675-episode catalogue used) |
 | `--preset`, `--objective-map` | world / goal overrides (`default` = the table above) |
 | `--instructions-file`, `--models-file` | another catalogue / model list, same shape |
 

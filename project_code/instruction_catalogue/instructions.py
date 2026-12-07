@@ -128,9 +128,9 @@ def load_catalogue(path=None):
     except Exception as exc:
         raise CatalogueError(f"cannot import {path}: {exc}")
 
-    entries = getattr(module, "tasks", None)
+    entries = getattr(module, "tasks2", None)
     if not isinstance(entries, list) or not entries:
-        raise CatalogueError(f"{path} defines no non-empty `tasks` list")
+        raise CatalogueError(f"{path} defines no non-empty `tasks2` list")
 
     catalogue = OrderedDict()
     for index, entry in enumerate(entries):

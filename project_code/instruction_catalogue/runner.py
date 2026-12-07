@@ -145,6 +145,9 @@ def build_command(args, trial):
     ``--preset`` and ``--objective`` are both passed even when they agree with the
     preset's default, because the batch claims a specific world/goal pair per
     episode and the child's own verification then checks that claim.
+    ``--objective-visibility`` is always passed too: the catalogue batch is the one
+    caller that must never inherit the child's default, or half the matrix would
+    silently run in the other condition.
     """
     command = [sys.executable, EPISODE_SCRIPT,
                "--preset", trial.preset,
@@ -155,7 +158,8 @@ def build_command(args, trial):
                "--log-folder", trial.folder(args.log_folder, args.group_models),
                "--max-steps", str(args.max_steps),
                "--llm-timeout", str(args.llm_timeout),
-               "--max-advance-ticks", str(args.max_advance_ticks)]
+               "--max-advance-ticks", str(args.max_advance_ticks),
+               "--objective-visibility", args.objective_visibility]
     if args.smoke:
         command.append("--check-api")
     else:
@@ -219,6 +223,9 @@ def run(args, trials):
           f"model(s) x {summary['prompts']} prompt(s) x "
           f"{summary['repeats']} repeat(s)")
     print(f"log folder: {args.log_folder}")
+    print(f"objective visibility: {args.objective_visibility}"
+          + ("" if args.objective_visibility == "shown" else
+             " (the catalogue instruction is the only statement of the goal)"))
     if args.group_models:
         for model, folder in instructions.model_folders(args.models).items():
             print(f"  {model:<30} {os.path.join(args.log_folder, folder)}")
