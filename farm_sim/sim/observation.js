@@ -8,7 +8,7 @@ const cropSystem = require('./systems/crop');
 const economy = require('./systems/economy');
 const { recentEvents } = require('./systems/events');
 const { hashString } = require('./rng');
-const { computeScore } = require('./metrics');
+const { computeScore, computeScoreV2 } = require('./metrics');
 
 const DEFAULT_FOG_RADIUS = 10;
 
@@ -193,7 +193,15 @@ function observe(world, options = {}) {
       is_complete: world.objective.is_complete,
       is_failed: world.objective.is_failed,
     },
-    metrics: { ...world.metrics, score: computeScore(world) },
+    // Both scores: `score` is the live v1 signal (what the sim paid and what the
+    // shaped reward is built from), `score_v2` the bounded one the harness
+    // reports. The prompt's metrics block is an allow-list (`rendering.py`), so
+    // neither of them reaches the model from here.
+    metrics: {
+      ...world.metrics,
+      score: computeScore(world),
+      score_v2: computeScoreV2(world),
+    },
     events: eventCount > 0 ? recentEvents(world, eventCount) : [],
     action_log: world.action_log.slice(-10),
     catalog: catalogView(world),

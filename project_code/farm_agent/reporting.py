@@ -119,6 +119,12 @@ def summarise_run(args, stem):
     # The legacy baseline counted these by hand; the simulation already scores
     # the episode, so the same log lines now carry the sim values.
     points_gained = metrics.get("score", 0)
+    # The bounded, completion-first score (`sim/metrics.js` `computeScoreV2`). The
+    # live `score` above is still what the sim paid and what the per-action reward
+    # is shaped from, so an episode recorded before v2 existed and one recorded
+    # after it stay comparable; the figures pick v2 with
+    # `plots.py --points-field points_v2`.
+    points_v2 = metrics.get("score_v2")
 
     stats = {}
     llm_stats = latency_stats(runtime.llm_time_taken)
@@ -161,6 +167,8 @@ def summarise_run(args, stem):
 
         print(f"points gained by agent: {str(points_gained)}")
         logger.info(f"points gained by agent: {str(points_gained)}")
+        print(f"score v2 (bounded, completion-first): {points_v2}")
+        logger.info(f"score v2 (bounded, completion-first): {points_v2}")
         print(f"points gained object: {str(points_gained_object)}")
         logger.info(f"points gained object: {str(points_gained_object)}")
 
@@ -246,6 +254,10 @@ def summarise_run(args, stem):
         "objective": objective,
         "metrics": metrics,
         "points_gained": points_gained,
+        # Additive: `points_gained` keeps meaning the v1 score, so a re-run of an
+        # earlier batch still redraws the earlier figures from the same key and the
+        # two batches stay comparable row for row.
+        "points_v2": points_v2,
         "points_gained_object": points_gained_object,
         # One completion per model *turn* (`no_of_llm_calls` - the number `--max-steps`
         # bounds), next to the tool calls those turns asked for. The old

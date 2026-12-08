@@ -10,7 +10,7 @@ const robots = require('./systems/robots');
 const objective = require('./systems/objective');
 const { beginTick } = require('./world');
 const { round } = require('./util');
-const { computeScore } = require('./metrics');
+const { computeScore, computeScoreV2 } = require('./metrics');
 
 /**
  * Advance the world by one tick (12 simulated minutes).
@@ -41,6 +41,10 @@ function tickWorld(world) {
 
   objective.update(world);
   world.metrics.score = computeScore(world);
+  // Recomputed after `objective.update`, so a goal won on this tick is scored as
+  // won in the same tick. `score` above stays what the shaped reward is built
+  // from (`sim/actions.js`); this is the metric the harness reports.
+  world.metrics.score_v2 = computeScoreV2(world);
 
   return { skipped: false, ...clock };
 }
@@ -67,4 +71,4 @@ function advanceTicks(world, n) {
   };
 }
 
-module.exports = { tickWorld, advanceTicks, computeScore };
+module.exports = { tickWorld, advanceTicks, computeScore, computeScoreV2 };

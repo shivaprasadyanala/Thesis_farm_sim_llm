@@ -24,7 +24,7 @@ const { tickWorld, advanceTicks } = require('./loop');
 const { applyAction, ACTION_NAMES } = require('./actions');
 const { observe, stateDigest, catalogView } = require('./observation');
 const legacy = require('./legacy');
-const { computeScore } = require('./metrics');
+const { computeScore, computeScoreV2 } = require('./metrics');
 const { TOOLS } = require('./tools');
 const { CROPS } = require('./systems/crop');
 const objective = require('./systems/objective');
@@ -84,6 +84,7 @@ class Simulation {
       ticks_requested: ticks,
       clock: this.observe({ events: 0 }).time.clock,
       score: computeScore(this.world),
+      score_v2: computeScoreV2(this.world),
     };
   }
 
@@ -104,6 +105,7 @@ class Simulation {
           days: result.days,
           clock: result.clock,
           score: result.score,
+          score_v2: result.score_v2,
           events: result.events.map((e) => e.message),
         },
         reward: 0,

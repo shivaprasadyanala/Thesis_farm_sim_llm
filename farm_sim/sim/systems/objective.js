@@ -1,7 +1,7 @@
 'use strict';
 
 const { pushEvent } = require('./events');
-const { round } = require('../util');
+const { round, clamp01 } = require('../util');
 const CROPS = require('../data/crops.json');
 
 function countPlanted(world) {
@@ -26,6 +26,11 @@ function countWatered(world) {
 /**
  * Objectives are data + a predicate. `progress()` returns the numbers the HUD
  * and the agent see; `complete()` decides when the episode is won.
+ *
+ * `targets` is the same requirement in numbers and is what `progressFraction` -
+ * and through it the v2 score - divides by. It lives next to the predicate on
+ * purpose: an objective that forgot it would score 0 progress, a bug you can see,
+ * whereas a table kept somewhere else would silently keep scoring.
  */
 const OBJECTIVES = {
   starter_easy: {
@@ -34,6 +39,7 @@ const OBJECTIVES = {
     text: 'Plant 2 crops and keep them watered.',
     deadline_day: 8,
     reward: 40,
+    targets: { planted: 2, watered: 2 },
     progress(world) {
       return { planted: countPlanted(world), watered: countWatered(world) };
     },
@@ -47,6 +53,7 @@ const OBJECTIVES = {
     text: 'Harvest 3 crops before the end of day 10.',
     deadline_day: 10,
     reward: 60,
+    targets: { harvests: 3 },
     progress(world) {
       return { harvests: world.metrics.harvests, planted: countPlanted(world) };
     },
@@ -60,6 +67,7 @@ const OBJECTIVES = {
     text: 'Earn $150 from sales and harvest 4 crops before day 18.',
     deadline_day: 18,
     reward: 100,
+    targets: { earnings: 150, harvests: 4 },
     progress(world) {
       return {
         earnings: round(world.metrics.earned, 2),
@@ -71,6 +79,35 @@ const OBJECTIVES = {
     },
   },
 };
+
+/**
+ * Bottleneck progress toward the objective, in [0, 1].
+ *
+ * `min` over the objective's own `targets`, not a mean: every objective is a
+ * conjunction, so banking one arm (4 harvests but $0 earned on `profit_hard`)
+ * must not buy progress in the other. `progress()` is recomputed here rather than
+ * read off `world.objective.progress`, which is only refreshed at the end of a
+ * tick - an action can win the goal mid-tick (`sim/actions.js`).
+ *
+ * Returns 0, never a guessed 1, when the objective declares no targets: a missing
+ * table must not look like a completed goal.
+ */
+function progressFraction(world) {
+  const def = world.objectiveDef || OBJECTIVES[(world.objective || {}).id];
+  const targets = def && def.targets;
+  if (!targets) return 0;
+  const progress = (typeof def.progress === 'function' ? def.progress(world) : null)
+    || (world.objective || {}).progress || {};
+  let worst = null;
+  for (const field of Object.keys(targets)) {
+    const target = Number(targets[field]);
+    if (!(target > 0)) continue;
+    const value = Number(progress[field]);
+    const share = Number.isFinite(value) ? clamp01(value / target) : 0;
+    if (worst === null || share < worst) worst = share;
+  }
+  return worst === null ? 0 : worst;
+}
 
 function init(world, objectiveId) {
   const def = OBJECTIVES[objectiveId] || OBJECTIVES.starter_easy;
@@ -132,4 +169,12 @@ function catalog() {
   }));
 }
 
-module.exports = { OBJECTIVES, init, update, catalog, countPlanted, countWatered };
+module.exports = {
+  OBJECTIVES,
+  init,
+  update,
+  catalog,
+  countPlanted,
+  countWatered,
+  progressFraction,
+};
