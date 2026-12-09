@@ -12,6 +12,12 @@ the JSON is what the harness guarantees) and writes one set of PNGs per model:
 plus ``latency_completion.csv``, the aggregated numbers behind the figures (one
 row per model x preset x task x level).
 
+The score panels show ``points_v2`` - the bounded, completion-first score - and that
+is the default; ``--points-field points_gained`` asks for the sim's live v1 reward
+instead. The axis label names which one it is, so a v1 figure can never be mistaken
+for a v2 figure, and a batch that predates the key falls back to v1 out loud rather
+than drawing empty score bars.
+
 A batch that was measured with ``gpu_energy_cons.py`` carries a
 ``gpu_energy_logs/`` tree next to its summaries (`gpu_logs`), and the same call
 then also writes, per model:
@@ -131,12 +137,18 @@ def _model_from_path(path, root):
     return os.path.basename(folder) or "unknown"
 
 
-def collect(log_folder):
+def collect(log_folder, points_field="points_v2"):
     """Every ``*_summary.json`` under ``log_folder`` as one flat dict per episode.
 
     The folder may be one model's folder or the batch root (``**`` walks the
     per-model sub-folders); the batch aggregates ``_catalogue_*_summary.json`` are
     skipped, they are not episodes.
+
+    ``points_field`` names the summary key that holds the score: ``points_v2`` (the
+    bounded, completion-first score, the default because it is the score the runs are
+    judged on) or ``points_gained`` (the sim's live v1 reward, kept for the batches
+    measured before v2 existed). Both keys are written by the harness; neither is
+    recomputed here.
     """
     pattern = os.path.join(log_folder, "**", "*_summary.json")
     episodes = []
@@ -164,7 +176,7 @@ def collect(log_folder):
             # leaves it null and is named after its per-model folder instead.
             "model": summary.get("model") or _model_from_path(path, log_folder),
             "summary": path,
-            "points": summary.get("points_gained"),
+            "points": summary.get(points_field),
             "completed": bool(metrics.get("objective_completed")),
             "stop_reason": stop_reason,
             "played": stop_reason not in results.FAILED_STOP_REASONS,
@@ -391,14 +403,20 @@ def _clean(axis, ylabel):
 
 
 def _label_bars(axis, bars, texts, anchor=None, fontsize=7):
-    """Value above each bar; ``anchor`` lifts it over an error bar."""
+    """Value above each bar; ``anchor`` lifts it over an error bar.
+
+    A bar that hangs below zero carries its value under the tip: the score axis may
+    start below zero (see `plot_completion`), so a label placed "above" a negative
+    bar would land on the wrong side of the zero line.
+    """
     positions = anchor if anchor is not None else [bar.get_height() for bar in bars]
     for bar, text, position in zip(bars, texts, positions):
         if not text:
             continue
+        below = position < 0
         axis.annotate(text, (bar.get_x() + bar.get_width() / 2.0, position),
-                      xytext=(0, 2), textcoords="offset points",
-                      ha="center", va="bottom", fontsize=fontsize)
+                      xytext=(0, -2 if below else 2), textcoords="offset points",
+                      ha="center", va="top" if below else "bottom", fontsize=fontsize)
 
 
 def _headroom(axis, factor=1.18):
@@ -445,13 +463,24 @@ def _save(figure, path, dpi):
     return path
 
 
-def plot_completion(model, cells, path, dpi=150):
+def score_name(points_field):
+    """``v2`` or ``v1`` - which score a panel shows, for the axis labels.
+
+    Spelled out in the figure: the bounded, completion-first ``points_v2`` and the
+    sim's live ``points_gained`` are different numbers on different scales, and an
+    unlabelled ``score (points)`` reads as the reward either way.
+    """
+    return "v2" if points_field == "points_v2" else "v1"
+
+
+def plot_completion(model, cells, path, dpi=150, points_field="points_v2"):
     """Completion rate, mean score and the stop-reason mix, per cell and level.
 
     Three panels, same x axis: the bar height answers "did it reach the goal", the
     annotation ``k/n`` counts the episodes that *played* (an ``llm_error`` episode
     is reported as ``k err`` instead of silently counting as a failure), and the
-    stack says *why* the rest stopped.
+    stack says *why* the rest stopped. The middle panel scores ``points_field`` and
+    says which one on its axis, because a v2 mean and a v1 mean are not comparable.
     """
     groups = list(cells)
     levels = levels_of(cells)
@@ -505,17 +534,23 @@ def plot_completion(model, cells, path, dpi=150):
                              rotation=12, ha="right", rotation_mode="anchor")
         axis.set_xlim(-0.6, len(groups) - 0.4)
     _clean(axes[0], "% episodes completed")
-    _clean(axes[1], "mean score (points)")
+    _clean(axes[1], f"mean score (points, {score_name(points_field)})")
     _clean(axes[2], "% of episodes")
     axes[0].set_title("goal reached (completed / played, err = llm_error)",
                       fontsize=10)
-    axes[1].set_title("mean score", fontsize=10)
+    axes[1].set_title(f"mean score ({score_name(points_field)})", fontsize=10)
     axes[2].set_title("how the episodes ended", fontsize=10)
     axes[0].set_ylim(0, 118)
     scores = [cell["mean_points"] for levels in cells.values()
               for cell in levels.values()
               if cell and cell["mean_points"] is not None]
-    axes[1].set_ylim(0, max(scores + [100.0]) * 1.15)
+    # A v2 score can be negative - a failure that wasted crops or spent its actions
+    # on invalid calls - and a bar under a hard zero would be clipped to
+    # invisibility, so the axis starts at zero only when nothing is below it.
+    low = min(scores + [0.0])
+    axes[1].set_ylim(low * 1.15 if low < 0 else 0, max(scores + [100.0]) * 1.15)
+    if low < 0:
+        axes[1].axhline(0.0, color="0.35", linewidth=0.6)
     axes[2].set_ylim(0, 100)
     axes[0].legend(title="wording", fontsize=8, title_fontsize=8, frameon=False,
                    loc="upper center", ncol=len(levels), bbox_to_anchor=(0.5, -0.12))
@@ -592,8 +627,12 @@ def plot_latency(model, cells, path, dpi=150):
     return _save(figure, path, dpi)
 
 
-def plot_tradeoff(model, cells, path, dpi=150):
+def plot_tradeoff(model, cells, path, dpi=150, points_field="points_v2"):
     """Score against wall clock, per episode (left) and per cell (right).
+
+    The score on the y axis is ``points_field`` and the label says so - the v2 score
+    can be negative, which is exactly the "spent more without reaching the goal" case
+    this figure is about.
 
     Left: every episode that played, episode seconds (log) against score; a filled
     marker reached the objective, a hollow one did not. Right: one point per cell
@@ -631,7 +670,7 @@ def plot_tradeoff(model, cells, path, dpi=150):
     _plain_ticks(axes[0], episode_times)
     axes[0].set_xlabel("episode time (s, log scale)", fontsize=9)
     axes[0].set_title("every episode (filled = objective reached)", fontsize=10)
-    _clean(axes[0], "score (points)")
+    _clean(axes[0], f"score (points, {score_name(points_field)})")
     _headroom(axes[0])
     # Proxies, not the scatters: a folder whose episodes all failed would leave a
     # labelled-scatter legend empty (and matplotlib warns about it).
@@ -852,12 +891,18 @@ def write_table(path, model, cells):
     return path
 
 
-def write(log_folder, out_folder=None, dpi=150):
+def write(log_folder, out_folder=None, dpi=150, points_field="points_v2"):
     """Every figure and the table of a batch folder; returns the written paths.
 
     The figures are per model (a batch may hold several), written into
     ``<log_folder>/figures`` unless ``out_folder`` says otherwise, and named after
     the sanitised model id so two models never overwrite each other.
+
+    ``points_field`` picks the score the score panels show: ``points_v2`` - the
+    bounded, completion-first score - by default, or ``points_gained`` for the sim's
+    live v1 reward. A batch that carries the key for not one episode was measured
+    before v2 existed; it falls back to ``points_gained`` and says so, because empty
+    score bars look like a bug rather than like an old batch.
 
     A batch that was measured with ``gpu_energy_cons.py`` also gets the energy
     figures per model (the series one only where the runs still have their CSV); a
@@ -866,10 +911,28 @@ def write(log_folder, out_folder=None, dpi=150):
     are additive, never a second command.
     """
     log_folder = os.path.abspath(log_folder)
-    episodes = collect(log_folder)
+    episodes = collect(log_folder, points_field)
     if not episodes:
         print(f"no episode summaries under {log_folder} - nothing to plot")
         return []
+    missing = len([episode for episode in episodes if episode["points"] is None])
+    if points_field != "points_gained" and missing == len(episodes):
+        # Not one episode carries the key: the batch predates it. Falling back beats
+        # a figure of empty score bars with a note underneath that nobody reads.
+        print(f"note: no episode under {log_folder} has {points_field} - this batch "
+              f"predates it; plotting points_gained (v1) instead")
+        points_field = "points_gained"
+        episodes = collect(log_folder, points_field)
+        missing = len([episode for episode in episodes if episode["points"] is None])
+    # Say it out loud: only v1 is what the sim paid, and the figures say which is drawn.
+    print(f"score: {points_field} - "
+          + ("the bounded, completion-first score" if points_field == "points_v2"
+             else "the sim's live v1 reward"))
+    if missing:
+        # A partly migrated batch: re-running those episodes is the only fix that
+        # keeps one score on one axis.
+        print(f"note: {missing} of {len(episodes)} episode(s) have no {points_field} "
+              f"and are left out of the score means")
     models = aggregate(episodes)
 
     # Keyed by the sanitised id: the tree's folders are named with
@@ -888,9 +951,11 @@ def write(log_folder, out_folder=None, dpi=150):
     for model, cells in models.items():
         stem = os.path.join(out_folder, instructions.sanitise(model))
         plotted_keys.add(instructions.sanitise(model))
-        paths.append(plot_completion(model, cells, f"{stem}_completion.png", dpi=dpi))
+        paths.append(plot_completion(model, cells, f"{stem}_completion.png", dpi=dpi,
+                                     points_field=points_field))
         paths.append(plot_latency(model, cells, f"{stem}_latency.png", dpi=dpi))
-        paths.append(plot_tradeoff(model, cells, f"{stem}_tradeoff.png", dpi=dpi))
+        paths.append(plot_tradeoff(model, cells, f"{stem}_tradeoff.png", dpi=dpi,
+                                   points_field=points_field))
         paths.append(write_table(f"{stem}_latency_completion.csv", model, cells))
         bars = sum(len(levels) for levels in cells.values())
         plotted = sum(cell["n"] for levels in cells.values() for cell in levels.values())
@@ -925,7 +990,8 @@ def main(argv=None):
     Re-plots a finished batch: no server, no LLM, no catalogue file - only the
     ``_summary.json`` files that are already there. Without ``--log-folder`` the
     batch folder of this repository is used, so a bare ``python plots.py``
-    redraws the figures of ``experiments/instruction_catalogue``.
+    redraws the figures of ``experiments/instruction_catalogue`` with the v2 score;
+    ``--points-field points_gained`` redraws them with the sim's v1 reward instead.
     """
     parser = argparse.ArgumentParser(
         prog="plots.py",
@@ -938,8 +1004,15 @@ def main(argv=None):
     parser.add_argument("--out-folder", default=None,
                         help="where the PNGs/CSV go (default: <log-folder>/figures)")
     parser.add_argument("--dpi", type=int, default=150, help="PNG resolution")
+    parser.add_argument("--points-field", default="points_v2",
+                        choices=("points_gained", "points_v2"),
+                        help="which summary key is the score: points_v2 (the "
+                             "bounded, completion-first score, the default) or "
+                             "points_gained (the sim's live v1 reward). A batch with "
+                             "no points_v2 at all falls back to points_gained")
     args = parser.parse_args(argv)
-    return 0 if write(args.log_folder, args.out_folder, args.dpi) else 1
+    return 0 if write(args.log_folder, args.out_folder, args.dpi,
+                      args.points_field) else 1
 
 
 def level_order(present):
