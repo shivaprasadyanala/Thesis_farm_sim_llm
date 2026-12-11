@@ -269,10 +269,44 @@ def _cell_stats(items):
     }
 
 
+#: Catalogue order of the `scope_*` objectives, filled on first use: it needs the
+#: catalogue file, and only a figure of a `--objective` sweep ever asks for it.
+_SCOPE_ORDER = None
+
+
+def _scope_rank_map():
+    """``{"scope_sell_only": 5, ...}`` - the catalogue order of the scope groups.
+
+    An empty map when the file carries no ``scope_tasks`` half, which leaves every
+    unknown task at the same rank - the aggregate then falls back to the name, so
+    the bars are still in a stable order.
+    """
+    global _SCOPE_ORDER
+    if _SCOPE_ORDER is None:
+        try:
+            catalogue = instructions.load_scope_catalogue()
+        except instructions.CatalogueError:
+            _SCOPE_ORDER = {}
+        else:
+            _SCOPE_ORDER = {instructions.scope_objective_for(group): index
+                            for index, group in enumerate(catalogue.scope)}
+    return _SCOPE_ORDER
+
+
 def _task_rank(task):
-    """Catalogue order of a task, unknown tasks last (matrix stability)."""
+    """Catalogue order of a task, unknown tasks last (matrix stability).
+
+    A ``scope_*`` objective ranks after the three legacy groups, in the order its
+    instruction group appears in the catalogue, so a seven-objective sweep is
+    ordered by the experiment rather than by the alphabet.
+    """
     task_order = list(instructions.TASK_OBJECTIVES)
-    return task_order.index(task) if task in task_order else len(task_order)
+    if task in task_order:
+        return task_order.index(task)
+    scope_order = _scope_rank_map()
+    if task in scope_order:
+        return len(task_order) + scope_order[task]
+    return len(task_order) + len(scope_order)
 
 
 def _preset_rank(preset):
@@ -1028,9 +1062,16 @@ def levels_of(cells):
 
 
 def cell_label(cell):
-    """``plant + water (easy)`` - the axis tick of one preset/task pair."""
+    """``plant + water (easy)`` - the axis tick of one preset/task pair.
+
+    A ``scope_*`` objective ticks as its words (``sell only (easy)``) instead of
+    the whole id, which keeps a seven-objective figure readable.
+    """
     preset, task = cell
-    return f"{TASK_SHORT.get(task, task)} ({preset})"
+    short = str(TASK_SHORT.get(task) or task)
+    if short.startswith("scope_"):
+        short = short[len("scope_"):].replace("_", " ")
+    return f"{short} ({preset})"
 
 
 #: One letter per task group, for the annotation of the trade-off panel.
@@ -1038,10 +1079,23 @@ TASK_CODE = {"plant_crop_water_task": "P", "harvest_crop_task": "H",
              "harvest_crop_earn_money_task": "M"}
 
 
+def _task_initials(task):
+    """``scope_harvest_and_sell`` -> ``HAS``: a name a scope objective can carry."""
+    words = [word for word in str(task or "").split("_")
+             if word and word not in ("scope", "task")]
+    return "".join(word[0].upper() for word in words) or "?"
+
+
 def cell_code(cell):
-    """``P-E`` - task initial and preset initial (``plant + water`` at ``easy``)."""
+    """``P-E`` - task code and preset initial (``plant + water`` at ``easy``).
+
+    A task the table above does not name - every ``scope_*`` objective of a
+    ``--objective`` sweep - is labelled with the initials of its words after the
+    ``scope_`` prefix (``SO-E`` for ``scope_sell_only``), so its points stay
+    nameable in the trade-off panel instead of collapsing to ``?``.
+    """
     preset, task = cell
-    return f"{TASK_CODE.get(task, '?')}-{preset[0].upper()}"
+    return f"{TASK_CODE.get(task) or _task_initials(task)}-{preset[0].upper()}"
 
 
 if __name__ == "__main__":

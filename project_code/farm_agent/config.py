@@ -26,6 +26,54 @@ logger = logging.getLogger(__name__)
 #: `--task` only rewrites the instruction text (the objective stays authoritative).
 DEFAULT_TASK = None
 
+#: Step budget when `--max-steps` is not given. The two kinds of objective need
+#: very different budgets: a legacy farm goal is a multi-day errand (the recorded
+#: `hard` critical path was 54 steps), while a `scope_*` task is *one action on one
+#: plot* whose critical path is walk/scan/inspect/act and which ends on the
+#: completing call - so 60 steps there would only inflate the cost of a sweep
+#: without changing the outcome. An explicit `--max-steps` always wins, whichever
+#: objective the run scores.
+DEFAULT_MAX_STEPS = 60
+SCOPE_MAX_STEPS = 15
+
+
+def parse_scope_params(values):
+    """`--scope crop=wheat --scope qty=5` (or `--scope crop=wheat,qty=5`) -> dict.
+
+    Values stay strings on purpose: the server owns the vocabulary (`SCOPE_PARAMS`
+    in `sim/systems/scope_objectives.js`), normalizes `plot 3`/`p3`/`p03` to the
+    same plot and coerces `qty` to a number itself, so a second conversion here
+    could only disagree with it. A pair without `=` is a mistake in the command
+    line rather than a value the server could reject usefully, so it raises
+    `ValueError` and `parse_args` turns that into a usage error.
+    """
+    params = {}
+    for chunk in values or []:
+        for pair in str(chunk).split(","):
+            pair = pair.strip()
+            if not pair:
+                continue
+            if "=" not in pair:
+                raise ValueError(f"expected KEY=VALUE, got {pair!r}")
+            key, value = pair.split("=", 1)
+            key, value = key.strip(), value.strip()
+            if not key:
+                raise ValueError(f"expected KEY=VALUE, got {pair!r}")
+            params[key] = value
+    return params
+
+
+def resolve_max_steps(explicit, is_scope_objective):
+    """The step budget of one episode: `--max-steps`, else 60 farm / 15 scope.
+
+    Takes the flag's raw value rather than `args` so a multi-episode run
+    (`--objective all`) can resolve the budget per task and still tell an explicit
+    `--max-steps` from the default it wrote back into `args` on the previous one.
+    """
+    if explicit is not None:
+        return int(explicit)
+    return SCOPE_MAX_STEPS if is_scope_objective else DEFAULT_MAX_STEPS
+
 
 def read_config(file_path):
     try:
@@ -158,15 +206,47 @@ def parse_args(argv=None):
                         choices=["easy", "normal", "hard"], help="difficulty preset of the episode")
     parser.add_argument("--objective", type=str, default=None,
                         help="objective id from the server (see --list-objectives), e.g. "
-                             "starter_easy, harvest_normal, profit_hard; it replaces the goal "
-                             "only - the preset still chooses the world "
-                             "(default: the objective the preset assigns)")
+                             "starter_easy, harvest_normal, profit_hard or a scope_* task; "
+                             "it replaces the goal only - the preset still chooses the "
+                             "world. `all` runs every scope_* task the server publishes, "
+                             "one fresh episode each (default: the objective the preset "
+                             "assigns)")
+    # Scope-task parameters. Every one of them has a default on the task itself
+    # (`sim/systems/scope_objectives.js` `DEFAULT_SCOPE`), so `--objective
+    # scope_sell_only` alone is a complete command; `--scope` only overrides the
+    # parameters of that default task.
+    parser.add_argument("--scope", "--scope-params", dest="scope", action="append",
+                        default=None, metavar="KEY=VALUE",
+                        help="override a parameter of a scope_* objective; repeatable or "
+                             "comma separated, e.g. --scope crop=corn --scope qty=8. "
+                             "Known keys: crop, plot_a, plot_b, qty, truth ("
+                             "--list-objectives prints them per task). Anything omitted "
+                             "keeps the task's own default, so the flag is optional")
     parser.add_argument("--list-objectives", action="store_true",
                         help="print the objective catalogue of the server and exit")
     parser.add_argument("--seed", type=int, default=1, help="world seed of the episode")
     parser.add_argument("--task", type=str, default=DEFAULT_TASK,
                         help="task text given to the model and stored in the sim "
                              "(default: the objective the preset assigns)")
+    # The wording of the instruction as a controlled variable (`--levels`) and the
+    # number of episodes per cell (`--repeats`). Both default to "one episode, whose
+    # sentence is --task or the objective's own prose", so existing commands are
+    # unchanged: the two flags can only add episodes, never rewrite one.
+    parser.add_argument("--levels", "--level", dest="levels", type=str, default=None,
+                        metavar="LEVELS",
+                        help="run the task's instruction at one or more directness levels "
+                             "of Indirect_instructions.py: direct, indirect, implicit, or "
+                             "`all`. One episode per (level, phrasing): same objective, same "
+                             "world, only the wording differs, so the levels are comparable "
+                             "(default: no level sweep, the wording is --task or the "
+                             "objective's own prose)")
+    parser.add_argument("--phrasing", type=str, default="1", metavar="P",
+                        help="which phrasing(s) of a level to use: 1, 2, 3, a comma list or "
+                             "`all` (default 1; only meaningful with --levels)")
+    parser.add_argument("--repeats", type=int, default=1, metavar="N",
+                        help="episodes per (task, level, phrasing); repeat r runs seed "
+                             "--seed + r - 1, so every wording of one cell is scored on the "
+                             "same worlds (default 1)")
     # The ablation switch. `hidden` is the default because the harness used to
     # restate the goal on every turn (objective line, progress counters, deadline,
     # reward, PLAN arithmetic, `budget:` deadline, two nudge messages), which made an
@@ -185,8 +265,12 @@ def parse_args(argv=None):
     # day 1 -> two corn harvests -> carry -> two `sell`s -> the second wheat
     # harvest -> its sale) and it ended at step 50 holding $167 of unsold produce,
     # four steps short. `normal` finishes in 30-45, so the extra headroom is only
-    # spent on the preset that needs it.
-    parser.add_argument("--max-steps", type=int, default=60, help="maximum number of LLM steps")
+    # spent on the preset that needs it. The default is per objective kind (see
+    # `resolve_max_steps`): a `scope_*` task runs with 15 unless this flag says
+    # otherwise, because it is one action, not a two-week farm plan.
+    parser.add_argument("--max-steps", type=int, default=None,
+                        help=f"maximum number of LLM steps (default: {DEFAULT_MAX_STEPS} for "
+                             f"the farm objectives, {SCOPE_MAX_STEPS} for a scope_* task)")
     parser.add_argument("--llm-timeout", type=float, default=300.0,
                         help="seconds to wait for one LLM reply (default 300). A turn of a "
                              "27B model over a crowded proxy - or the first turn after Ollama "
@@ -232,6 +316,25 @@ def parse_args(argv=None):
 
     if args.max_advance_ticks < 0:
         parser.error("--max-advance-ticks must be >= 0 (0 turns the cap off)")
+    if args.max_steps is not None and args.max_steps <= 0:
+        # The default is None (resolved per objective kind in `main`); an explicit
+        # value still has to leave room for at least one model turn.
+        parser.error("--max-steps must be > 0 (omit it for the per-objective default)")
+    if args.repeats < 1:
+        # `0` would silently run nothing, which reads exactly like a crash.
+        parser.error("--repeats must be >= 1 (episodes per task, level and phrasing)")
+    if args.levels is None and args.phrasing != "1":
+        parser.error("--phrasing only applies with --levels (it selects a phrasing of "
+                     "a directness level)")
+    if args.levels and args.task:
+        # Two sources of the same sentence: the level picks the wording, --task is a
+        # fixed one. Silently preferring either would mis-file the run.
+        parser.error("--levels selects the instruction text from the catalogue; it "
+                     "cannot be combined with --task")
+    try:
+        args.scope = parse_scope_params(args.scope)
+    except ValueError as exc:
+        parser.error(f"--scope: {exc}")
     if args.llm_timeout <= 0:
         # `0` would be an instant timeout: every turn would read as `timed out`,
         # which looks exactly like a dead server. There is no "off" for this one.
@@ -254,14 +357,16 @@ def setup_logging(args):
     `filemode='w'` on purpose: the default `'a'` appended every run into the same
     `model_preset_seed.log`, so the recorded logs mixed up to 20 episodes (and
     their objectives) in one file - impossible to attribute after the fact. The
-    artefacts of a run are now one `.log`, one `_summary.json` and one `.png`.
+    artefacts of a run are now one `.log`, one `_summary.json` and one `.png`
+    (`--objective all` calls this once per task, `force=True` re-points the
+    handlers at the new file instead of silently keeping the first episode's).
     """
     os.makedirs(args.log_folder, exist_ok=True)
     stem = f"{args.model or 'check_api'}_{args.preset}_seed{args.seed}{args.tag}"
     stem = stem.replace(":", "_").replace(".", "_").replace("/", "_").replace("\\", "_")
     log_path = os.path.join(args.log_folder, f"{stem}.log")
     logging.basicConfig(filename=log_path, encoding='utf-8', level=logging.INFO,
-                        filemode='w',
+                        filemode='w', force=True,
                         format="%(asctime)s - %(levelname)s - %(message)s")
     logging.getLogger("httpx").disabled = True
     logging.getLogger("httpcore").disabled = True

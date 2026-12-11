@@ -595,6 +595,11 @@ function describePlot(world, plot) {
     fertility: round(plot.soil.fertility, 3),
     band: soilSystem.moistureBand(plot, def),
     needs_water: plot.crop ? soilSystem.needsWater(plot, def) : plot.soil.moisture < 0.35,
+    // -1 = never. Read by `scope_inspect_only`, which asks for exactly this plot's
+    // reading, and by an agent that wants to know it has already looked.
+    last_inspected_tick: plot.last_inspected_tick ?? -1,
+    inspected_via: plot.inspected_via || null,
+    last_harvest_tick: plot.last_harvest_tick ?? -1,
     crop: plot.crop
       ? {
           type: plot.crop.type,
@@ -613,12 +618,18 @@ function describePlot(world, plot) {
   };
 }
 
+/** Record that the agent read this plot; `scope_inspect_only` counts on it. */
+function markInspected(world, plot, via) {
+  plot.last_inspected_tick = world.tick;
+  plot.inspected_via = via;
+}
+
 ACTIONS.scan = (world, args) => {
   const radius = Math.max(0, Math.min(8, Number.isFinite(Number(args.radius)) ? Number(args.radius) : 2));
   const player = playerTile(world);
-  const plots = world.plots
-    .filter((p) => manhattan(player, { x: p.tile[0], y: p.tile[1] }) <= radius)
-    .map((p) => describePlot(world, p));
+  const seen = world.plots.filter((p) => manhattan(player, { x: p.tile[0], y: p.tile[1] }) <= radius);
+  for (const plot of seen) markInspected(world, plot, 'scan');
+  const plots = seen.map((p) => describePlot(world, p));
   return ok('scan', `Scanned ${plots.length} plot(s) within ${radius} tiles.`, {
     radius,
     plots,
@@ -632,6 +643,7 @@ ACTIONS.inspect = (world, args) => {
   requireBounds(tile);
   const plot = plotAt(world, tile.x, tile.y);
   if (plot) {
+    markInspected(world, plot, 'inspect');
     return ok('inspect', `Plot ${plot.id}: ${plot.crop ? plot.crop.type : 'empty'}.`, {
       plot: describePlot(world, plot),
     });

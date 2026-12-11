@@ -290,6 +290,9 @@ function harvest(world, plot) {
   plot.crop = null;
   plot.cleared_tick = world.tick;
   plot.soil.moisture = clamp01(plot.soil.moisture - 0.02);
+  // Observation bookkeeping: `scope_harvest_only` asks "did a crop leave *this*
+  // plot", and `describePlot` reports it back to the agent.
+  plot.last_harvest_tick = world.tick;
 
   world.metrics.harvests += 1;
   world.metrics.kg_harvested = round(world.metrics.kg_harvested + kg, 2);

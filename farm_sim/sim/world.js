@@ -20,7 +20,16 @@ const robots = require('./systems/robots');
 const objective = require('./systems/objective');
 const { pushEvent } = require('./systems/events');
 
-const SCHEMA_VERSION = 3;
+/**
+ * Bumped to 4 when the scope objectives landed: plots gained
+ * `last_inspected_tick`/`last_harvest_tick`, `world.objective` gained
+ * `scope`/`expect`, and `/api/v1/objectives?scope=1` began publishing the
+ * `scope_*` tasks. Everything the schema version is compared against
+ * (`stateDigest`, the golden runs) is an allow-list of pre-existing fields, so the
+ * bump is the only thing a client has to react to.
+ */
+const SCHEMA_VERSION = 4;
+
 
 function tileCenter(tile) {
   return { x: tile[0] * TILE_SIZE + TILE_SIZE / 2, y: tile[1] * TILE_SIZE + TILE_SIZE / 2 };
@@ -43,6 +52,12 @@ function makePlots(world, presetConfig) {
         tilled: false,
         crop: null,
         cleared_tick: 0,
+        // Observation bookkeeping for the scope tasks (`describePlot` exposes the
+        // tick and the action that touched the plot last), -1 = never. Declared
+        // here so every world has the field, not only a scope set-up.
+        last_harvest_tick: -1,
+        last_inspected_tick: -1,
+        inspected_via: null,
         soil: {
           moisture: round(clamp(world.rng.range(base - 0.1, base + 0.12), 0.05, 0.95), 3),
           fertility: round(world.rng.range(0.75, 0.95), 3),
@@ -155,7 +170,13 @@ function createWorld(options = {}) {
   weather.init(world);
   economy.init(world);
   robots.init(world);
-  objective.init(world, options.objective || presetConfig.objective);
+  // `scope` / `initial_state` ride along so a `scope_*` objective can force its own
+  // world *after* plots, weather, the market and the silo exist - and before the
+  // first tick, so the set-up is what the very first observation shows.
+  objective.init(world, options.objective || presetConfig.objective, {
+    scope: options.scope,
+    initial_state: options.initial_state,
+  });
   if (!world.task_text) world.task_text = world.objective.text;
 
   pushEvent(world, 'session_start', `Farm session started (${presetName}, seed ${world.seed}).`, {

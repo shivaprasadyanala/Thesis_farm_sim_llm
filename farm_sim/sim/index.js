@@ -28,6 +28,8 @@ const { computeScore, computeScoreV2 } = require('./metrics');
 const { TOOLS } = require('./tools');
 const { CROPS } = require('./systems/crop');
 const objective = require('./systems/objective');
+const { SCOPE_PARAMS } = require('./systems/scope_objectives');
+
 
 const VERSION = '1.0.0';
 
@@ -38,6 +40,10 @@ class Simulation {
       preset: options.preset || 'normal',
       taskText: options.taskText || null,
       objective: options.objective || null,
+      // Scope-task parameters (`--scope-params`) and the set-up switch, kept with
+      // the other defaults so `reset({objective})` on its own still resolves them.
+      scope: options.scope || null,
+      initial_state: options.initial_state === undefined ? null : options.initial_state,
     };
     this.episode = 0;
     this.createdAt = Date.now();
@@ -49,11 +55,17 @@ class Simulation {
   reset(options = {}) {
     const seed = options.seed !== undefined ? options.seed : this.defaults.seed;
     const preset = PRESETS[options.preset] ? options.preset : this.defaults.preset;
+    // A `scope_*` objective throws `ScopeObjectiveError` for an id it cannot
+    // resolve. The build happens before anything is assigned, so a rejected reset
+    // leaves the running episode untouched and the caller gets a 400.
     this.world = createWorld({
       seed,
       preset,
       taskText: options.taskText !== undefined ? options.taskText : this.defaults.taskText,
       objective: options.objective || this.defaults.objective,
+      scope: options.scope !== undefined ? options.scope : this.defaults.scope,
+      initial_state:
+        options.initial_state !== undefined ? options.initial_state : this.defaults.initial_state,
     });
     this.episode += 1;
     this.world.episode = this.episode;
@@ -186,6 +198,10 @@ class Simulation {
       reasons: ACTION_REASONS,
       crops: catalogView(this.world),
       objectives: objective.catalog(),
+      // Published next to the legacy goals, never inside them: `objectives` is what
+      // a preset points at and what the v1 CLI validates `--objective` against.
+      scope_objectives: objective.scopeCatalog(),
+      scope_params: SCOPE_PARAMS,
     };
   }
 
@@ -195,9 +211,22 @@ class Simulation {
    * `POST /api/v1/reset {preset, objective}` pairs any world with any goal, so
    * the difficulty of the environment and the task itself can be varied
    * separately (e.g. `preset: 'easy'` + `objective: 'harvest_normal'`).
+   *
+   * `?scope=1` appends the `scope_*` single-action tasks and lists them again under
+   * `scope_objectives`; the bare call keeps returning only the three legacy goals
+   * so clients that validate against "the farm objectives" keep their meaning.
    */
-  objectivesView() {
-    return { objectives: objective.catalog() };
+  objectivesView(options = {}) {
+    const includeScope = options.scope === true || options.scope === '1' || options.scope === 'all';
+    if (!includeScope) return { objectives: objective.catalog() };
+    const legacy = objective.catalog();
+    const scope = objective.scopeCatalog();
+    return {
+      objectives: [...legacy, ...scope],
+      legacy_objectives: legacy,
+      scope_objectives: scope,
+      scope_params: SCOPE_PARAMS,
+    };
   }
 
   schemaView() {
@@ -220,6 +249,8 @@ module.exports = {
   TOOLS,
   ACTION_NAMES,
   OBJECTIVES: objective.OBJECTIVES,
+  SCOPE_OBJECTIVES: objective.SCOPE_OBJECTIVES,
+  SCOPE_PARAMS,
   observe,
   stateDigest,
 };

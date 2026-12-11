@@ -39,12 +39,28 @@ Repeat ``r`` of a cell uses seed ``--seed + r - 1`` and *all* phrasings of that
 cell share the same repeat seeds. Direct/indirect/implicit are therefore compared
 on identical worlds - a paired design - instead of each wording also getting a
 different farm.
+
+The same file carries a second half, ``scope_tasks`` - the one-plot / one-action
+tasks of ``sim/systems/objective.js`` (``scope_sell_only`` etc.), which the
+harness reaches with ``--objective scope_*``. ``--objective`` sweeps that half
+through exactly the same matrix (``expand_scope_trials``), and the two halves are
+rendered by the *same* loader: the harness' own `farm_agent.levels`, so a batch
+prompt and a ``--levels`` prompt of the same objective cannot drift apart. The
+only difference is where the wording is applied - the batch hands the rendered
+sentence to the episode as its literal ``--task``, so the level lives in the
+artefact stem (``..._<objective>_<level>_p<n>_r<n>``) exactly as it does in the
+``instruction_catalogue_main`` folder, and no episode re-renders anything.
 """
 
 import importlib.util
 import os
 from collections import OrderedDict
 from dataclasses import dataclass
+
+#: The harness' objective vocabulary: `scope_*` ids, their served `scope_task`
+#: pairing and their resolved parameters. Read-only here (importing it touches no
+#: network); `farm_agent` never imports this package.
+from farm_agent import objectives
 
 #: ``project_code`` - the folder the entry script and ``config.yaml`` live in.
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -128,9 +144,12 @@ def load_catalogue(path=None):
     except Exception as exc:
         raise CatalogueError(f"cannot import {path}: {exc}")
 
-    entries = getattr(module, "tasks2", None)
+    # `tasks` is the file's current spelling, `tasks2` the one it shipped with, so
+    # an older copy of the catalogue - or a matrix re-run from a paper appendix -
+    # still loads.
+    entries = getattr(module, "tasks", None) or getattr(module, "tasks2", None)
     if not isinstance(entries, list) or not entries:
-        raise CatalogueError(f"{path} defines no non-empty `tasks2` list")
+        raise CatalogueError(f"{path} defines no non-empty `tasks` list")
 
     catalogue = OrderedDict()
     for index, entry in enumerate(entries):
@@ -167,6 +186,104 @@ def load_catalogue(path=None):
             cleaned[level] = [prompt.strip() for prompt in prompts]
         catalogue[task] = cleaned
     return catalogue
+
+
+#: ``scope_<name>`` (the server's objective id) <-> ``<name>_task`` (the
+#: catalogue's instruction group). The server publishes the pairing as
+#: ``scope_task`` and that is what is used whenever it answers; the convention is
+#: the offline fallback (``--dry-run`` on a laptop) and is checked against the
+#: file either way, so a stale catalogue fails here and not after a reset.
+SCOPE_PREFIX = "scope_"
+SCOPE_SUFFIX = "_task"
+
+
+def load_scope_catalogue(path=None):
+    """Read the ``scope_tasks`` half of the catalogue file.
+
+    Returns the harness' own `farm_agent.levels.Catalogue` (``.scope`` groups +
+    ``.params``), deliberately *not* a second parser of the same file: the
+    sentences a scope sweep runs have to be the ones ``--levels`` would run, and
+    the only way to guarantee that is to call the same loader. Its `LevelError` is
+    re-labelled as `CatalogueError`, which is this module's single error type.
+    """
+    from farm_agent import levels as farm_levels
+
+    try:
+        catalogue = farm_levels.load_instructions(path or DEFAULT_INSTRUCTIONS_FILE)
+    except farm_levels.LevelError as exc:
+        raise CatalogueError(str(exc))
+    if not catalogue.scope:
+        raise CatalogueError(
+            f"{catalogue.path} defines no non-empty `scope_tasks` list, so no "
+            f"scope objective has an instruction; add that half to the file, or "
+            f"drop --objective")
+    return catalogue
+
+
+def scope_objective_for(group):
+    """``sell_only_task`` -> ``scope_sell_only`` (the id the server scores by)."""
+    name = str(group or "")
+    if name.endswith(SCOPE_SUFFIX):
+        name = name[:-len(SCOPE_SUFFIX)]
+    return f"{SCOPE_PREFIX}{name}"
+
+
+def scope_group_for(objective_id, groups):
+    """The catalogue group whose sentences ask for ``objective_id``."""
+    group = objectives.scope_entry(objective_id).get("scope_task")
+    if not group:
+        # No server (or a server that does not publish the pairing): the naming
+        # convention, validated against the file.
+        name = str(objective_id or "")
+        if name.startswith(SCOPE_PREFIX):
+            name = name[len(SCOPE_PREFIX):]
+        group = f"{name}{SCOPE_SUFFIX}"
+    if group not in groups:
+        raise CatalogueError(
+            f"{objective_id!r} has no instruction group in the catalogue: the "
+            f"server names {group!r}, the file carries {', '.join(groups)}")
+    return group
+
+
+def resolve_scope_objectives(spec, groups):
+    """Expand ``--objective`` against what the server and the catalogue offer.
+
+    ``all`` is every ``scope_*`` objective the *server* publishes - an id it does
+    not know is silently replaced with ``starter_easy``, so the server is the only
+    honest source. When no server answers (``--dry-run`` before the farm-sim is
+    started) the ids are derived from the catalogue's ``scope_tasks`` groups by
+    convention, which is why the printed matrix still names real objectives.
+    """
+    published = objectives.scope_ids()
+    if not published:
+        published = [scope_objective_for(group) for group in groups]
+    if _is_all(spec) or str(spec or "").strip().lower() in ("scope", "scope_all"):
+        return list(published)
+    wanted, unknown = [], []
+    lowered = {objective.lower(): objective for objective in published}
+    for part in _split(spec):
+        text = part.lower()
+        objective = lowered.get(text) or lowered.get(f"{SCOPE_PREFIX}{text}")
+        if objective is None:
+            unknown.append(part)
+        elif objective not in wanted:
+            wanted.append(objective)
+    if unknown:
+        raise CatalogueError(
+            f"unknown scope objective(s) {unknown}; the catalogue has: "
+            f"{', '.join(published)}")
+    return wanted
+
+
+def scope_group_map(objective_ids, groups):
+    """``{objective id: catalogue group}`` - the one derivation used three times.
+
+    The expansion, the dry-run print and the pre-flight all need to know which
+    instruction group an objective's sentences came from; computing it once keeps
+    the three from disagreeing about it.
+    """
+    return OrderedDict((objective, scope_group_for(objective, groups))
+                       for objective in objective_ids)
 
 
 def _split(spec):
@@ -221,6 +338,25 @@ def resolve_levels(spec):
     return [level for level in LEVELS if level in wanted]
 
 
+def resolve_phrasings(spec, count, level=None):
+    """``--phrasing`` -> the 1-based prompt indices of one level's list.
+
+    Delegated to `farm_agent.levels.resolve_phrasings` - the harness' own rule,
+    ``all``/``*`` included - so a batch and a ``--levels`` run of the same
+    catalogue offer the same phrasings and reject the same typos. The batch
+    differs in one place only: an *absent* ``--phrasing`` means ``all`` here
+    (a batch exists to fill the matrix), while the harness keeps its single
+    phrasing ``1`` when ``--levels`` is not given.
+    """
+    from farm_agent import levels as farm_levels
+
+    text = str(spec or "").strip() or "all"
+    try:
+        return farm_levels.resolve_phrasings(text, count, level)
+    except farm_levels.LevelError as exc:
+        raise CatalogueError(str(exc))
+
+
 def parse_objective_map(spec):
     """``--objective-map harvest_crop_task=profit_hard,...`` -> ``{task: objective}``.
 
@@ -251,6 +387,27 @@ def objective_for(task, objective_map=None):
     raise CatalogueError(
         f"task group {task!r} has no objective mapping; add it to "
         f"TASK_OBJECTIVES or pass --objective-map {task}=<objective id>")
+
+
+def parse_scope(spec):
+    """``--scope crop=wheat,qty=5`` -> ``{"crop": "wheat", "qty": "5"}``.
+
+    Values stay strings: the reset takes the same spelling the server prints
+    (``p03``, ``wheat``, ``5``) and the prompt renders ``p03`` as ``plot 3``, so
+    nothing here has to guess a type. An empty ``--scope`` is an empty dict, i.e.
+    "the task's own defaults".
+    """
+    overrides = {}
+    for part in _split(spec):
+        if "=" not in part:
+            raise CatalogueError(
+                f"--scope expects key=value pairs, got {part!r}")
+        key, value = (piece.strip() for piece in part.split("=", 1))
+        if not key or not value:
+            raise CatalogueError(
+                f"--scope expects key=value pairs, got {part!r}")
+        overrides[key] = value
+    return overrides
 
 
 @dataclass(frozen=True)
@@ -306,13 +463,15 @@ class Trial:
 
 
 def expand_trials(catalogue, models, backend, groups, levels, preset,
-                  objective_map=None, seed=1, repeats=1):
+                  objective_map=None, seed=1, repeats=1, phrasings="all"):
     """Flatten the matrix into the ordered list of `Trial` objects to run.
 
     ``preset`` is either ``"default"`` (each task keeps its mapped preset) or a
     concrete name (one world for every task). ``repeats`` repeats a *cell*
     (model x task x level x prompt) with consecutive seeds, so the three levels
-    of one prompt are always compared on the same three farms.
+    of one prompt are always compared on the same three farms. ``phrasings``
+    filters the prompt list of every level (``all`` keeps the whole cell, which
+    is what the catalogue batch has always run).
     """
     objective_map = objective_map or {}
     repeats = max(1, int(repeats))
@@ -335,7 +494,9 @@ def expand_trials(catalogue, models, backend, groups, levels, preset,
                 raise CatalogueError(
                     f"{task!r} has no preset mapping; pass --preset easy|normal|hard")
             for level in levels:
-                for index, prompt in enumerate(catalogue[task][level], 1):
+                prompts = catalogue[task][level]
+                for index in resolve_phrasings(phrasings, len(prompts), level):
+                    prompt = prompts[index - 1]
                     for repeat in range(1, repeats + 1):
                         trials.append(Trial(
                             model=model,
@@ -347,6 +508,74 @@ def expand_trials(catalogue, models, backend, groups, levels, preset,
                             repeat=repeat,
                             seed=seed + repeat - 1,
                             preset=world,
+                            objective=objective,
+                        ))
+    return trials
+
+
+def expand_scope_trials(catalogue, group_map, models, backend, levels, preset,
+                        phrasings="all", scope_overrides=None, seed=1, repeats=1):
+    """Flatten a ``--objective`` (``scope_*``) sweep into `Trial` objects.
+
+    Same order and same paired seeds as `expand_trials` (model -> objective ->
+    level -> phrasing -> repeat), so a scope sweep is analysed with the same
+    tools as the legacy matrix. Three things differ, all of them deliberate:
+
+    * ``task`` is the *objective id* (``scope_sell_only``), because that is what
+      the artefact stem, the aggregate row and the figures are indexed by;
+    * the prompt is rendered here, from the catalogue's ``scope_tasks`` half
+      filled with the parameters the reset will use (`farm_agent.levels`
+      ``template_params``: the task's own defaults merged with ``--scope``), and
+      handed to the episode as its literal ``--task`` - so the episode runs the
+      sentence the dry-run printed, and the level only travels in the stem;
+    * ``preset`` must be named. ``--preset default`` maps the three legacy task
+      groups; a scope objective is not one of them, so "the mapped world" would
+      be a guess about the world the episodes are compared in.
+    """
+    from farm_agent import levels as farm_levels
+
+    group_map = group_map or scope_group_map(list(catalogue.scope), catalogue.scope)
+    repeats = max(1, int(repeats))
+    forced_preset = None if str(preset).lower() in ("default", "mapped", "") else preset
+    if not forced_preset:
+        raise CatalogueError(
+            "a --objective sweep needs an explicit world: pass --preset "
+            "easy|normal|hard (`default` maps the three legacy task groups, and a "
+            "scope objective is not one of them)")
+
+    for objective in group_map:
+        missing = [level for level in levels
+                   if level not in catalogue.scope[group_map[objective]]]
+        if missing:
+            raise CatalogueError(
+                f"{group_map[objective]!r} has no {', '.join(missing)} prompt(s); "
+                f"it has: {', '.join(catalogue.scope[group_map[objective]])}")
+
+    trials = []
+    for model in models:
+        for objective in group_map:
+            group = group_map[objective]
+            # `template_params` is the harness' own: catalogue `PARAMS` overlaid
+            # with the scope the reset sets up, plots spelled "plot 3".
+            params = farm_levels.template_params(objective, scope_overrides, catalogue)
+            for level in levels:
+                prompts = catalogue.scope[group][level]
+                for index in resolve_phrasings(phrasings, len(prompts), level):
+                    try:
+                        prompt = farm_levels.format_prompt(prompts[index - 1], params)
+                    except farm_levels.LevelError as exc:
+                        raise CatalogueError(str(exc))
+                    for repeat in range(1, repeats + 1):
+                        trials.append(Trial(
+                            model=model,
+                            backend=backend,
+                            task=objective,
+                            level=level,
+                            prompt_index=index,
+                            prompt=prompt,
+                            repeat=repeat,
+                            seed=seed + repeat - 1,
+                            preset=forced_preset,
                             objective=objective,
                         ))
     return trials
@@ -403,7 +632,9 @@ def print_matrix(trials, args):
     Prints the resolved preset/objective of every task group and the verbatim
     prompt of every ``(task, level, prompt)`` cell, so a mistyped task name, a
     level that vanished from the catalogue, or a prompt that is not the one in
-    the file all show up before any model time is spent.
+    the file all show up before any model time is spent. A ``--objective`` sweep
+    prints its instruction group and its resolved scope per objective instead of
+    the preset/objective mapping it does not have.
     """
     summary = matrix_summary(trials)
     mapped_preset = str(args.preset).lower() in ("default", "mapped", "")
@@ -413,12 +644,26 @@ def print_matrix(trials, args):
     print(f"tasks ({len(summary['tasks'])}): {', '.join(summary['tasks'])}")
     print(f"levels ({len(summary['levels'])}): {', '.join(summary['levels'])}")
     print(f"preset: {'mapped per task' if mapped_preset else args.preset}")
-    for task in summary["tasks"]:
-        objective, preset = objective_for(task, args.objective_map)
-        world = preset if mapped_preset else args.preset
-        print(f"  {task:<28} {world:<7} {objective}")
-    if args.objective_map:
-        print(f"objective map: {args.objective_map}")
+    scope_mode = bool(getattr(args, "objective", ""))
+    if scope_mode:
+        # A scope sweep has no per-task preset mapping and no `--objective-map`;
+        # what it does have is one instruction group and one resolved scope per
+        # objective, i.e. the world the reset will actually set up.
+        groups = getattr(args, "scope_groups", None) or {}
+        print(f"objective: {args.objective} (scope tasks of the catalogue)")
+        for task in summary["tasks"]:
+            print(f"  {task:<22} {args.preset:<7} {groups.get(task, '?'):<22} "
+                  f"{objectives.describe_scope(task, getattr(args, 'scope', None))}")
+        if getattr(args, "scope", None):
+            print(f"scope overrides: {args.scope}")
+    else:
+        for task in summary["tasks"]:
+            objective, preset = objective_for(task, args.objective_map)
+            world = preset if mapped_preset else args.preset
+            print(f"  {task:<28} {world:<7} {objective}")
+        if args.objective_map:
+            print(f"objective map: {args.objective_map}")
+    print(f"phrasing(s): {getattr(args, 'phrasing', 'all')}")
     print(f"seed: {args.seed} (+1 per repeat)   repeats: {summary['repeats']}")
     print(f"log folder: {os.path.abspath(args.log_folder)}")
     if getattr(args, "group_models", True):

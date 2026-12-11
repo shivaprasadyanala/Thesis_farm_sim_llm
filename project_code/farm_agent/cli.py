@@ -8,7 +8,7 @@ import json
 import logging
 import time
 
-from . import agent, api, check_api, config, episode, objectives, rendering, reporting, served, tools
+from . import agent, api, check_api, config, episode, levels, objectives, rendering, reporting, served, tools
 from . import runtime
 
 logger = logging.getLogger(__name__)
@@ -52,73 +52,145 @@ def main(argv=None):
     # objective id with `starter_easy`, so a typo would otherwise score something
     # else entirely. This also names the run's preset/objective mix up front.
     objectives.load_objective_catalogue()
-    exit_code = objectives.validate_objective(args)
-    if exit_code:
-        return exit_code
+    for validate in (objectives.validate_objective, objectives.validate_scope_params):
+        exit_code = validate(args)
+        if exit_code:
+            return exit_code
+
+    # `--objective all` turns this process into a sweep: one fresh episode per
+    # scope task the server publishes, each with its own log, summary and budget.
+    jobs = objectives.expand_objective(args)
+    if not jobs:
+        return 2
 
     # The served crop economics and preset constants, so the prompt quotes the
-    # numbers this server actually scores instead of stale literals.
+    # numbers this server actually scores instead of stale literals. Read before
+    # the plan is made, because `--levels` without `--objective` phrases the
+    # objective the preset assigns - which the server names here.
     served.load_server_config()
 
-    stem, log_path = config.setup_logging(args)
-    print(f"log file: {log_path}")
-    logger.info(f"farm-sim base url: {runtime.base_url}")
-    logger.info(api.describe_server(health))
-    logger.info(f"Running model: {args.model} (backend: {args.backend})")
-    logger.info(f"args: {vars(args)}")
-    # Recorded in the log, not just in the prompt: a server restarted with other
-    # constants makes every number below stale, and this is where that shows.
-    crops = runtime.server_config.get("crops") or {}
-    print(f"served config: {len(crops)} crops, "
-          f"{runtime.server_config.get('minutes_per_tick', '?')} min/tick, "
-          f"water_per_action={served.litres_per_watering()}")
-    logger.info(f"served config keys: {sorted(runtime.server_config)}")
-    logger.info(f"served crops: {json.dumps(crops, sort_keys=True)}")
-    print(objectives.describe_objective(args))
-    logger.info(objectives.describe_objective(args))
-    print(f"advance cap: {runtime.MAX_ADVANCE_TICKS or 'off'} tick(s) per call, deadline-aware")
-    logger.info(f"advance cap: {runtime.MAX_ADVANCE_TICKS} tick(s) per call (0 = no cap)")
-    # The same number the loop enforces, published in every observation so the model
-    # can budget its steps instead of discovering the limit by being stopped.
-    runtime.MAX_STEPS = args.max_steps
-    print(f"step budget: {runtime.MAX_STEPS} LLM step(s), reported in every observation")
-    logger.info(f"step budget: {runtime.MAX_STEPS} LLM step(s), reported in every observation")
-    print(f"objective visibility: {args.objective_visibility}"
-          + ("" if runtime.OBJECTIVE_VISIBLE else
-             " (the instruction is the only statement of the goal)"))
-    logger.info(f"objective visibility: {args.objective_visibility}")
+    # One run per episode: `--objective all` multiplies by the tasks, `--levels`
+    # by (level, phrasing) and `--repeats` by the seeds. Without those two flags
+    # this is exactly one run per job, i.e. the single-episode harness it was.
+    runs = levels.plan_runs(args, jobs)
+    if not runs:
+        return 2
+    if len(runs) > 1 and args.no_reset:
+        print(f"this run starts {len(runs)} fresh episodes: it cannot be "
+              f"combined with --no-reset")
+        return 2
+    if args.check_api and len(runs) > 1:
+        print("--check-api drives the fixed till->plant->water->harvest->sell script, "
+              "which scores the preset's own objective; it cannot be repeated, "
+              "re-phrased or swept")
+        return 2
+    if args.scope and not any(objectives.is_scope_id(run.objective) for run in runs):
+        print("note: --scope only parameterises scope_* objectives - ignored here")
+    explicit_max_steps = args.max_steps
+    explicit_task = args.task
+    base_tag = args.tag
 
-    if args.check_api:
+    exit_code = 0
+    for index, run in enumerate(runs, start=1):
+        # Everything below runs once per episode. `args` is mutated on purpose: the
+        # reset, the prompt, the step budget and the summary all read it, and a
+        # sweep is several episodes of one process, not several processes.
+        args.objective = run.objective
+        # Otherwise a sweep writes every episode into one log file (and every
+        # summary to one path); the tag is the free slot of the artefact name.
+        args.tag = base_tag + run.suffix
+        # Repeat `r` of a cell runs seed `--seed + r - 1`: every wording of that
+        # cell meets the same worlds, so a difference between levels cannot be a
+        # difference between farms.
+        args.seed = run.seed
+        # The level's sentence replaces the task text; a run without `--levels`
+        # keeps `--task` (or nothing, i.e. the objective's own prose).
+        args.task = run.task if run.task is not None else explicit_task
+        # Recorded in `_summary.json`: which wording and which repeat this was.
+        args.instruction_level = run.level
+        args.instruction_phrasing = run.phrasing
+        args.repeat = run.repeat
+        args.no_of_repeats = args.repeats
+        args.max_steps = config.resolve_max_steps(explicit_max_steps,
+                                                  objectives.is_scope_id(run.objective))
+        if len(runs) > 1:
+            print(f"\n=== episode {index}/{len(runs)}: {run.label} ===")
+        stem, log_path = config.setup_logging(args)
+        print(f"log file: {log_path}")
+        logger.info(f"farm-sim base url: {runtime.base_url}")
+        logger.info(api.describe_server(health))
+        logger.info(f"Running model: {args.model} (backend: {args.backend})")
+        logger.info(f"args: {vars(args)}")
+        # Recorded in the log, not just in the prompt: a server restarted with other
+        # constants makes every number below stale, and this is where that shows.
+        crops = runtime.server_config.get("crops") or {}
+        print(f"served config: {len(crops)} crops, "
+              f"{runtime.server_config.get('minutes_per_tick', '?')} min/tick, "
+              f"water_per_action={served.litres_per_watering()}")
+        logger.info(f"served config keys: {sorted(runtime.server_config)}")
+        logger.info(f"served crops: {json.dumps(crops, sort_keys=True)}")
+        print(objectives.describe_objective(args))
+        logger.info(objectives.describe_objective(args))
+        print(f"advance cap: {runtime.MAX_ADVANCE_TICKS or 'off'} tick(s) per call, "
+              f"deadline-aware")
+        logger.info(f"advance cap: {runtime.MAX_ADVANCE_TICKS} tick(s) per call (0 = no cap)")
+        # The same number the loop enforces, published in every observation so the
+        # model can budget its steps instead of discovering the limit by being stopped.
+        runtime.MAX_STEPS = args.max_steps
+        print(f"step budget: {runtime.MAX_STEPS} LLM step(s), reported in every observation")
+        logger.info(f"step budget: {runtime.MAX_STEPS} LLM step(s), "
+                    f"reported in every observation")
+        print(f"objective visibility: {args.objective_visibility}"
+              + ("" if runtime.OBJECTIVE_VISIBLE else
+                 " (the instruction is the only statement of the goal)"))
+        logger.info(f"objective visibility: {args.objective_visibility}")
+
+        if args.check_api:
+            started = time.time()
+            exit_code = exit_code or check_api.run_scripted_check(args)
+            runtime.episode_seconds = time.time() - started
+            reporting.summarise_run(args, stem)
+            continue
+
+        try:
+            episode.prepare_episode(args)
+        except SystemExit as exc:
+            # A refused reset (400 `BAD_SCOPE`) or an objective mismatch. One bad
+            # task should not cost the other six of a sweep, so it is recorded and
+            # the sweep moves on; a single-episode run keeps its exit code.
+            code = exc.code if isinstance(exc.code, int) else 1
+            print(f"episode not started (exit {code})")
+            logger.error(f"episode not started: exit {code}")
+            exit_code = exit_code or code
+            if len(runs) == 1:
+                return exit_code
+            continue
+        schemas = tools.fetch_tool_schemas()
+        print(f"tools from the server: {[entry['function']['name'] for entry in schemas]}")
+        logger.info(f"tools from the server: {[entry['function']['name'] for entry in schemas]}")
+        # The console is not the model: the operator wants to know which goal the
+        # episode scores even in the `hidden` condition.
+        print(f"initial state:\n{rendering.state_to_text(runtime.state, include_objective=True)}")
+        logger.info(f"initial state:\n"
+                    f"{rendering.state_to_text(runtime.state, include_objective=True)}")
+
         started = time.time()
-        exit_code = check_api.run_scripted_check(args)
+        # Ollama keeps its own loop; both OpenAI-compatible backends (`--vllm` and
+        # `--nvidia`) share one, and `args.backend` tells it which config block to read.
+        runner = agent.run_agent if args.backend == "ollama" else agent.run_agent_openai
+        runner(args, schemas)
+        # Recorded before the summary is written: `episode_time` is the agent loop
+        # (every model turn plus every action request), not the bookkeeping around it -
+        # the health check, the reset, the schema fetch and the plots are outside it.
         runtime.episode_seconds = time.time() - started
         reporting.summarise_run(args, stem)
-        return exit_code
 
-    episode.prepare_episode(args)
-    schemas = tools.fetch_tool_schemas()
-    print(f"tools from the server: {[entry['function']['name'] for entry in schemas]}")
-    logger.info(f"tools from the server: {[entry['function']['name'] for entry in schemas]}")
-    # The console is not the model: the operator wants to know which goal the
-    # episode scores even in the `hidden` condition.
-    print(f"initial state:\n{rendering.state_to_text(runtime.state, include_objective=True)}")
-    logger.info(f"initial state:\n{rendering.state_to_text(runtime.state, include_objective=True)}")
+        print(f"episode finished in {runtime.episode_seconds:.1f}s (agent loop)")
+        logger.info(f"episode finished in {runtime.episode_seconds:.1f}s (agent loop)")
 
-    started = time.time()
-    # Ollama keeps its own loop; both OpenAI-compatible backends (`--vllm` and
-    # `--nvidia`) share one, and `args.backend` tells it which config block to read.
-    runner = agent.run_agent if args.backend == "ollama" else agent.run_agent_openai
-    runner(args, schemas)
-    # Recorded before the summary is written: `episode_time` is the agent loop
-    # (every model turn plus every action request), not the bookkeeping around it -
-    # the health check, the reset, the schema fetch and the plots are outside it.
-    runtime.episode_seconds = time.time() - started
-    reporting.summarise_run(args, stem)
-
-    print(f"episode finished in {runtime.episode_seconds:.1f}s (agent loop)")
-    logger.info(f"episode finished in {runtime.episode_seconds:.1f}s (agent loop)")
-
-    if args.reset_after:
-        episode.prepare_episode(args)
-        print("episode reset after the run")
-    return 0
+        # Only the last episode needs the courtesy reset of a sweep: the next one
+        # starts with a reset of its own anyway.
+        if args.reset_after and index == len(runs):
+            episode.prepare_episode(args)
+            print("episode reset after the run")
+    return exit_code

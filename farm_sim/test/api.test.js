@@ -275,4 +275,76 @@ test('HTTP API and legacy protocol', async (t) => {
     assert.equal(unknown.body.state.objective.id, 'starter_easy');
     await postJson('/api/v1/reset', { preset: 'easy', seed: 5 });
   });
+
+  // The `scope_*` tasks are the single-action instructions of the thesis
+  // protocol. They are published under `?scope=1` only: the bare catalogue and
+  // the preset `objective` fields still name the three legacy farm goals.
+  await t.test('scope objectives are opt-in and settable over HTTP', async () => {
+    const bare = await getJson('/api/v1/objectives');
+    assert.equal(bare.body.scope_objectives, undefined);
+
+    const scoped = await getJson('/api/v1/objectives?scope=1');
+    assert.equal(scoped.status, 200);
+    assert.deepEqual(
+      scoped.body.scope_objectives.map((entry) => entry.id),
+      [
+        'scope_plant_single_plot',
+        'scope_plant_two_plots',
+        'scope_till_only',
+        'scope_water_only',
+        'scope_harvest_only',
+        'scope_sell_only',
+        'scope_inspect_only',
+      ],
+    );
+    assert.ok(scoped.body.scope_params.includes('plot_a'));
+    const harvest = scoped.body.scope_objectives.find((entry) => entry.id === 'scope_harvest_only');
+    assert.equal(harvest.kind, 'scope');
+    assert.equal(harvest.defaults.plot_a, 'p03');
+    // The legacy list stays identifiable and, with `?scope=1`, is also offered as
+    // one merged list so a client can pick any goal from one array.
+    assert.equal(scoped.body.legacy_objectives.length, 3);
+    assert.equal(scoped.body.objectives.length, 10);
+    assert.equal(bare.body.objectives.length, 3);
+
+    const started = await postJson('/api/v1/reset', {
+      preset: 'easy',
+      seed: 4,
+      objective: 'scope_till_only',
+      scope: { plot_a: 'p07' },
+    });
+    assert.equal(started.status, 200);
+    assert.equal(started.body.state.objective.id, 'scope_till_only');
+    assert.equal(started.body.state.objective.scope.plot_a, 'p07');
+    assert.equal(started.body.state.objective.initial_state, 'applied');
+    assert.equal(started.body.state.task, 'Till plot 7.');
+    // The set-up is free: a fresh episode at tick 0 with an energy-full farmer.
+    assert.equal(started.body.state.tick, 0);
+    assert.equal(started.body.state.player.energy, started.body.state.player.max_energy);
+
+    const tilled = await postJson('/api/v1/action', { type: 'till', include_state: true });
+    assert.equal(tilled.status, 200);
+    assert.equal(tilled.body.ok, true, tilled.body.message);
+    assert.equal(tilled.body.state.objective.is_complete, true);
+  });
+
+  await t.test('an unresolvable scope task is rejected without touching the episode', async () => {
+    const before = await getJson('/api/v1/state');
+    const bad = await postJson('/api/v1/reset', {
+      preset: 'easy',
+      seed: 4,
+      objective: 'scope_till_only',
+      scope: { plot_a: 'p99' },
+    });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.ok, false);
+    assert.equal(bad.body.reason, 'BAD_SCOPE');
+    assert.match(bad.body.message, /Unknown plot/);
+    // The running episode survived: same goal, same tick, same seed.
+    const after = await getJson('/api/v1/state');
+    assert.equal(after.body.objective.id, before.body.objective.id);
+    assert.equal(after.body.tick, before.body.tick);
+    assert.equal(after.body.seed, before.body.seed);
+    await postJson('/api/v1/reset', { preset: 'easy', seed: 5 });
+  });
 });

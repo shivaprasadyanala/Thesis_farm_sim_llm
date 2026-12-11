@@ -80,6 +80,28 @@ preset assigns; the ids come from ``GET /api/v1/objectives``, so this script nev
 hard-codes them. Any preset accepts any id - the pairing is validated here because
 an unknown id *silently* falls back to ``starter_easy`` server-side.
 
+Two families of id share that flag. The three farm objectives above are
+whole-field goals; the seven ``scope_*`` tasks are one plot and exactly one
+correct action each (``sim/systems/scope_objectives.js``), set up before the
+first step so the answer is already in the world. Their parameters have defaults
+on the task itself, so only the id is required:
+
+    # the default wheat / 5 kg / plot 3 task (qty and crop are optional)
+    python agentic_approach_baseline_farm_sim.py --vllm --objective scope_sell_only
+
+    # move the task to another crop and amount
+    python agentic_approach_baseline_farm_sim.py --vllm --objective scope_sell_only \
+        --scope crop=corn qty=3 --tag _sell_corn
+
+    # every scope task, one fresh episode each, 15 steps apiece
+    python agentic_approach_baseline_farm_sim.py --vllm --objective all --seed 1
+
+``--scope`` takes ``KEY=VALUE`` (repeatable or comma separated) over ``crop``,
+``plot_a``, ``plot_b``, ``qty`` and ``truth``; ``--list-objectives`` prints them
+per task, and an unknown key is rejected before anything is reset. A ``scope_*``
+episode runs with ``--max-steps 15`` unless the flag says otherwise, and its
+``--task`` defaults to the objective's own prose.
+
 Outputs (``--log-folder``, default ``../../experiments/test_logs_baseline_farm_sim``):
     <model>_<preset>_seed<seed>.log          textual trace, same logger as the baseline
                                              (rewritten per run - no append)

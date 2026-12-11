@@ -104,24 +104,29 @@ def preflight(args, trials):
         print(f"note: no browser is connected to {runtime.base_url} yet")
 
     objectives.load_objective_catalogue()
-    ids = [entry["id"] for entry in runtime.objective_catalog]
-    wanted = list(dict.fromkeys(trial.objective for trial in trials))
-    if ids:
-        unknown = [objective for objective in wanted if objective not in ids]
-        if unknown:
-            print(f"unknown objective(s): {', '.join(unknown)}")
-            print(f"available: {', '.join(ids)}")
-            print("the server replaces an unknown id with starter_easy, so the "
-                  "batch stops here instead of scoring a different goal")
-            return 2
-        for objective in wanted:
-            entry = next(item for item in runtime.objective_catalog
-                         if item["id"] == objective)
-            print(f"objective {objective}: deadline day "
-                  f"{entry.get('deadline_day', '?')}, reward "
-                  f"${entry.get('reward', '?')}")
+    if getattr(args, "objective", ""):
+        exit_code = preflight_scope(args, trials)
+        if exit_code:
+            return exit_code
     else:
-        print("note: the server lists no objectives - skipping that validation")
+        ids = [entry["id"] for entry in runtime.objective_catalog]
+        wanted = list(dict.fromkeys(trial.objective for trial in trials))
+        if ids:
+            unknown = [objective for objective in wanted if objective not in ids]
+            if unknown:
+                print(f"unknown objective(s): {', '.join(unknown)}")
+                print(f"available: {', '.join(ids)}")
+                print("the server replaces an unknown id with starter_easy, so the "
+                      "batch stops here instead of scoring a different goal")
+                return 2
+            for objective in wanted:
+                entry = next(item for item in runtime.objective_catalog
+                             if item["id"] == objective)
+                print(f"objective {objective}: deadline day "
+                      f"{entry.get('deadline_day', '?')}, reward "
+                      f"${entry.get('reward', '?')}")
+        else:
+            print("note: the server lists no objectives - skipping that validation")
 
     if args.smoke:
         return 0
@@ -139,6 +144,60 @@ def preflight(args, trials):
     return 0
 
 
+def preflight_scope(args, trials):
+    """The ``--objective`` half of the pre-flight: ids, ``--scope`` keys, pairing.
+
+    Three ways a scope sweep can go wrong that a legacy batch cannot:
+
+    * an objective id the server does not publish - it answers with
+      ``starter_easy`` instead, i.e. the batch would spend model time scoring a
+      different goal;
+    * a ``--scope`` key the reset refuses with 400 ``BAD_SCOPE`` (which would cost
+      the reset of *every* episode, not just one);
+    * an instruction group the server pairs with a different objective than the
+      batch rendered from - the sentence would describe one task while the reset
+      sets up another, and no later check compares the two.
+    """
+    wanted = list(dict.fromkeys(trial.objective for trial in trials))
+    ids = objectives.scope_ids()
+    if not ids:
+        print("note: the server publishes no scope objectives (older farm_sim?) - "
+              "skipping that validation")
+    else:
+        unknown = [objective for objective in wanted if objective not in ids]
+        if unknown:
+            print(f"unknown scope objective(s): {', '.join(unknown)}")
+            print(f"available: {', '.join(ids)}")
+            print("the server replaces an unknown id with starter_easy, so the batch "
+                  "stops here instead of scoring a different goal")
+            return 2
+    known = runtime.scope_params or []
+    unknown_keys = [key for key in (getattr(args, "scope", None) or {})
+                    if known and key not in known]
+    if unknown_keys:
+        print(f"unknown --scope parameter(s): {', '.join(unknown_keys)}")
+        print(f"available: {', '.join(known)}")
+        print("the reset would answer 400 BAD_SCOPE - --list-objectives prints the "
+              "defaults per task")
+        return 2
+    groups = getattr(args, "scope_groups", None) or {}
+    for objective in wanted:
+        entry = objectives.scope_entry(objective)
+        served, rendered = entry.get("scope_task"), groups.get(objective)
+        if served and rendered and served != rendered:
+            print(f"{objective}: the server pairs it with {served!r}, but the "
+                  f"sentences were rendered from {rendered!r} - refusing to run a "
+                  f"task whose instruction describes a different goal")
+            return 2
+        deadline = entry.get("deadline_day", "?")
+        reward = entry.get("reward", "?")
+        print(f"objective {objective}: {objectives.describe_scope(objective, args.scope)}"
+              f" | deadline day {deadline}, reward ${reward}")
+        if rendered:
+            print(f"  instruction: {rendered} (level in the artefact name)")
+    return 0
+
+
 def build_command(args, trial):
     """The argv of one episode: fully resolved flags, no inherited defaults.
 
@@ -148,6 +207,11 @@ def build_command(args, trial):
     ``--objective-visibility`` is always passed too: the catalogue batch is the one
     caller that must never inherit the child's default, or half the matrix would
     silently run in the other condition.
+
+    A ``--objective`` sweep adds ``--scope k=v`` and nothing else: the instruction
+    is already the final sentence (`Trial.prompt`), so a ``--levels`` flag would
+    make the child phrase it a second time, and the level travels in ``--tag``
+    instead - the same place the ``instruction_catalogue_main`` batches keep it.
     """
     command = [sys.executable, EPISODE_SCRIPT,
                "--preset", trial.preset,
@@ -160,6 +224,12 @@ def build_command(args, trial):
                "--llm-timeout", str(args.llm_timeout),
                "--max-advance-ticks", str(args.max_advance_ticks),
                "--objective-visibility", args.objective_visibility]
+    scope = getattr(args, "scope", None) or {}
+    if scope:
+        # Only the explicit overrides: the task's own defaults stay the child's
+        # business, exactly as for a hand-started `--objective scope_*` episode.
+        command += ["--scope", ",".join(f"{key}={value}"
+                                        for key, value in scope.items())]
     if args.smoke:
         command.append("--check-api")
     else:
@@ -313,6 +383,13 @@ def run(args, trials):
     print("")
     print(f"aggregate: {json_path}")
     print(f"table:     {csv_path}")
+    if args.figures:
+        # The same code path the documented `python -m instruction_catalogue.plots`
+        # runs, so a `--resume`/`--limit` batch ends with the figures of *all*
+        # recorded episodes rather than of the slice that just ran.
+        from . import plots
+        print("")
+        plots.main(["--log-folder", args.log_folder])
     if failures:
         print(f"{len(failures)} episode(s) failed: "
               f"{'; '.join(trial.label for trial in failures)}")

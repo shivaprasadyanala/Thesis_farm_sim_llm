@@ -1,11 +1,12 @@
 """Command line of the catalogue batch: the matrix selectors and the preview.
 
 Everything that decides *which* episodes exist is resolved here, before the
-runner touches the server: ``--model all`` against ``models.yaml``, ``--tasks``
-and ``--levels`` against the catalogue, and ``--preset``/``--objective-map``
-against `instructions.TASK_OBJECTIVES`. The episode subprocess then receives
-fully resolved flags, so there is exactly one place where a default can turn into
-a concrete episode - the matrix printed by ``--dry-run`` is therefore what the
+runner touches the server: ``--model all`` against ``models.yaml``, ``--tasks``/
+``--levels``/``--phrasing`` against the catalogue, ``--preset``/``--objective-map``
+against `instructions.TASK_OBJECTIVES`, and ``--objective`` against the
+``scope_tasks`` half of the same file. The episode subprocess then receives fully
+resolved flags, so there is exactly one place where a default can turn into a
+concrete episode - the matrix printed by ``--dry-run`` is therefore what the
 batch will really run, not a second interpretation of the flags.
 """
 
@@ -15,6 +16,7 @@ import os
 import yaml
 
 from farm_agent import config as farm_config
+from farm_agent import objectives
 
 from . import instructions
 
@@ -23,6 +25,13 @@ MODELS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models.y
 
 #: Artefacts default next to the baseline logs (``experiments`` is git-ignored).
 DEFAULT_LOG_FOLDER = "../experiments/instruction_catalogue"
+
+#: ``--max-steps`` when the flag is absent: the legacy matrix's long-standing
+#: budget (a three-stage farm task needs the room), and the short one a
+#: ``--objective`` sweep gets - a one-plot task is a handful of tool calls, so a
+#: 60-step budget would only measure how long a model keeps trying.
+DEFAULT_MAX_STEPS = 60
+SCOPE_MAX_STEPS = 15
 
 
 def read_models(path=None):
@@ -65,6 +74,15 @@ examples:
   python -m instruction_catalogue --nvidia --model all --tasks all --levels all
   python -m instruction_catalogue --smoke
 
+the scope tasks (the `scope_*` objectives of sim/systems/objective.js, one plot,
+one action) are swept with --objective - same matrix, same seed pairing, the
+instruction taken from the `scope_tasks` half of the same file:
+
+  python -m instruction_catalogue --vllm --model all --preset easy `
+         --objective scope_sell_only --levels all --phrasing 3 --repeats 3
+  python -m instruction_catalogue --vllm --model all --preset easy `
+         --objective all --scope crop=carrots --dry-run
+
 the catalogue file is input: --instructions-file points at another
 `tasks = [...]` file with the same shape as Indirect_instructions.py
 """
@@ -92,9 +110,17 @@ def build_parser():
                       help="catalogue file with `tasks = [{group: {level: [prompt]}}]` "
                            "(default: Indirect_instructions.py in project_code)")
     what.add_argument("--tasks", type=str, default="all",
-                      help="`all` or a comma list of task groups of the catalogue")
-    what.add_argument("--levels", type=str, default="all",
+                      help="`all` or a comma list of task groups of the catalogue "
+                           "(the legacy farm tasks; a scope objective is selected "
+                           "with --objective instead)")
+    what.add_argument("--levels", "--level", dest="levels", type=str, default="all",
                       help="`all` or a comma list of direct, indirect, implicit")
+    what.add_argument("--phrasing", "--phrasings", dest="phrasing", type=str,
+                      default="all",
+                      help="which wordings of each level to run: `all` (default) or a "
+                           "comma list of 1-based positions, e.g. `3` or `1,3` - the "
+                           "position travels in the artefact stem as `_p<n>`, so a "
+                           "batch of one phrasing stays comparable to a wider one")
     what.add_argument("--seed", type=int, default=1,
                       help="world seed of repeat 1 (repeat r uses seed + r - 1)")
     what.add_argument("--repeats", type=int, default=1,
@@ -112,10 +138,27 @@ def build_parser():
                        help="task=objective overrides, e.g. `harvest_crop_task="
                             "profit_hard,plant_crop_water_task=harvest_normal` "
                             "(goal only; the preset stays)")
+    world.add_argument("--objective", type=str, default="",
+                       help="sweep the `scope_*` tasks instead of the legacy task "
+                            "groups: one objective id (with or without the `scope_` "
+                            "prefix), a comma list, or `all` for every one the server "
+                            "publishes. Each episode's instruction is the catalogue's "
+                            "`scope_tasks` sentence for that objective, rendered with "
+                            "the parameters the reset will use, and the objective id "
+                            "becomes the artefact's task label. Needs --preset easy|"
+                            "normal|hard")
+    world.add_argument("--scope", type=str, default="",
+                       help="k=v scope overrides for a --objective sweep, e.g. "
+                            "`crop=carrots,qty=8,plot_a=p05`; unmentioned keys keep "
+                            "the task's own defaults, and the rendered instruction "
+                            "names the same world the reset sets up")
 
     run = parser.add_argument_group("how to run it")
-    run.add_argument("--max-steps", type=int, default=60,
-                     help="maximum number of LLM steps per episode")
+    run.add_argument("--max-steps", type=int, default=None,
+                     help="maximum number of LLM steps per episode (default 60; a "
+                          "`--objective` sweep defaults to 15 unless this is given, "
+                          "because a one-plot task is a handful of tool calls and a "
+                          "60-step budget only measures patience)")
     run.add_argument("--llm-timeout", type=float, default=300.0,
                      help="seconds to wait for one LLM reply per episode (default 300; "
                           "60 s was too short for a 27B turn over a crowded proxy, and a "
@@ -142,7 +185,17 @@ def build_parser():
                      help="write every model's artefacts directly into --log-folder "
                           "instead of one sub-folder per model")
     run.add_argument("--tag", type=str, default="",
-                     help="extra suffix for the aggregated file names")
+                     help="extra suffix for the aggregated file names (a "
+                          "`--objective` sweep appends `_scope` to it on its own, so "
+                          "it can never overwrite a legacy aggregate of the same "
+                          "backend/seed)")
+    run.add_argument("--figures", action="store_true",
+                     help="write the figures of the batch after the aggregate "
+                          "(`instruction_catalogue.plots`: completion, the latency "
+                          "clocks, the trade-off, and the energy figures when "
+                          "gpu_energy_logs/ is present). A --resume/--limit rerun "
+                          "then ends with the same PNGs as the documented "
+                          "`python -m instruction_catalogue.plots`")
     run.add_argument("--url", type=str, default=None,
                      help="farm-sim base URL (default: server_urls.farm_sim_url of "
                           "config.yaml, else http://127.0.0.1:3111)")
@@ -200,6 +253,43 @@ def parse_args(argv=None):
     if args.smoke and args.model:
         parser.error("--smoke runs one scripted episode per task group and takes no "
                      "--model; drop one of the two")
+
+    # `--objective` selects the *other* half of the catalogue file, so every flag
+    # that only describes the legacy half is refused rather than ignored: a
+    # silently ignored `--tasks harvest_crop_task` next to `--objective all` would
+    # run 7 objectives' worth of model time and look like it had honoured the flag.
+    scope_mode = bool(str(args.objective or "").strip())
+    args.objective = str(args.objective or "").strip()
+    try:
+        # Both are `task=objective` / `key=value` lists: an unparseable one is a
+        # flag error, so it is reported as one (exit 2), not as a traceback.
+        args.scope = instructions.parse_scope(args.scope)
+        args.objective_map = instructions.parse_objective_map(args.objective_map)
+    except instructions.CatalogueError as exc:
+        parser.error(str(exc))
+    if scope_mode:
+        if args.smoke:
+            parser.error("--objective sweeps real objectives and cannot be combined "
+                         "with --smoke (which runs one scripted episode per legacy "
+                         "task group); start the server and use --limit 1 instead")
+        if str(args.tasks or "").strip().lower() not in ("", "all", "*"):
+            parser.error(f"--objective {args.objective} picks its own objectives; "
+                         f"--tasks {args.tasks} only applies to the legacy task "
+                         f"groups - drop one of the two")
+        if args.objective_map:
+            parser.error("--objective-map rewrites a legacy task group's goal; a "
+                         "--objective sweep is its own goal per episode - drop one "
+                         "of the two")
+        if (str(args.preset).lower() in ("default", "mapped", "")
+                and not (args.list_models or args.list_tasks)):
+            # A listing names no world, so it does not need one; a matrix does.
+            parser.error("--objective needs an explicit world: pass --preset "
+                         "easy|normal|hard (`default` maps the three legacy task "
+                         "groups, which a scope objective is not one of)")
+    elif args.scope:
+        parser.error(f"--scope {args.scope} only means something with --objective "
+                     f"(the legacy task groups take no parameters)")
+
     if not args.smoke and not (args.list_models or args.list_tasks):
         # Same rule as the single-episode CLI: an OpenAI-compatible backend may
         # take its model id from config.yaml, `--model` still wins.
@@ -208,11 +298,73 @@ def parse_args(argv=None):
         if not args.model:
             parser.error("--model is required (a model id, or `all`) unless --smoke, "
                          "--list-models or --list-tasks is used")
-    args.objective_map = instructions.parse_objective_map(args.objective_map)
+    # `--max-steps=None` means "the user did not choose": a scope sweep is a
+    # handful of tool calls, the legacy matrix has always run 60.
+    args.max_steps_explicit = args.max_steps is not None
+    if args.max_steps is None:
+        args.max_steps = SCOPE_MAX_STEPS if scope_mode else DEFAULT_MAX_STEPS
+    # A scope sweep must never overwrite the aggregate of a legacy batch on the
+    # same backend/seed: the two matrices share no task names, so a shared file
+    # would look like a batch that lost most of its episodes.
+    if scope_mode:
+        args.tag = f"{args.tag}_scope"
     # One sub-folder per model is the default layout; `--flat-logs` restores the
     # single flat folder. Everything downstream reads this one attribute.
     args.group_models = not args.flat_logs
     return args
+
+
+def resolve_trials(args):
+    """Expand the parsed flags into the ordered list of `instructions.Trial`.
+
+    The one place where flags become episodes, shared by both entry points
+    (``python -m instruction_catalogue`` and the ``gpu_energy_cons.py`` wrapper),
+    so the GPU driver cannot plan a matrix the plain batch would not.
+
+    A ``--objective`` sweep loads the *other* half of the catalogue file and never
+    touches the legacy selectors: the objectives come from the server (or, offline,
+    from the file's ``scope_tasks`` groups), and each episode's instruction is
+    rendered here - the child receives the final sentence as its ``--task``.
+    Raises `instructions.CatalogueError`; the caller prints it and exits 2.
+    """
+    if args.objective:
+        catalogue = instructions.load_scope_catalogue(args.instructions_file)
+        objective_ids = instructions.resolve_scope_objectives(args.objective,
+                                                              catalogue.scope)
+        # Kept on `args`: the dry-run print and the pre-flight both report which
+        # instruction group an objective's sentences came from.
+        args.scope_groups = instructions.scope_group_map(objective_ids,
+                                                         catalogue.scope)
+        levels = instructions.resolve_levels(args.levels)
+        if str(args.model).strip().lower() == "all":
+            args.models = models_for_backend(read_models(args.models_file),
+                                             args.backend, args.models_file)
+        else:
+            args.models = [args.model]
+        trials = instructions.expand_scope_trials(
+            catalogue, args.scope_groups, args.models, args.backend, levels,
+            args.preset, args.phrasing, args.scope, args.seed, args.repeats)
+    else:
+        catalogue = instructions.load_catalogue(args.instructions_file)
+        groups = instructions.resolve_task_groups(catalogue, args.tasks)
+        levels = instructions.resolve_levels(args.levels)
+        if args.smoke:
+            args.models = ["check_api"]
+            trials = instructions.smoke_trials(catalogue, groups, args.preset,
+                                               args.objective_map, args.seed)
+        else:
+            if str(args.model).strip().lower() == "all":
+                args.models = models_for_backend(read_models(args.models_file),
+                                                 args.backend, args.models_file)
+            else:
+                args.models = [args.model]
+            trials = instructions.expand_trials(
+                catalogue, args.models, args.backend, groups, levels, args.preset,
+                args.objective_map, args.seed, args.repeats, args.phrasing)
+    if args.group_models:
+        # Two model ids that sanitise alike would silently share a folder.
+        instructions.model_folders(args.models)
+    return trials
 
 
 def print_models(args):
@@ -254,9 +406,31 @@ def print_models(args):
     return 0
 
 
-def print_tasks(catalogue, args):
-    """``--list-tasks``: the groups, their levels and the resolved goal/world."""
+def print_tasks(args):
+    """``--list-tasks``: the groups, their levels and the resolved goal/world.
+
+    With ``--objective`` the *other* half of the file is listed instead: the scope
+    objectives (the served ids when the server answers, else the file's groups),
+    the instruction group each one is written in, and the parameters the reset will
+    set up - i.e. what its sentences will name.
+    """
     print(f"catalogue: {os.path.abspath(args.instructions_file)}")
+    if args.objective:
+        catalogue = instructions.load_scope_catalogue(args.instructions_file)
+        objective_ids = instructions.resolve_scope_objectives(args.objective,
+                                                              catalogue.scope)
+        groups = instructions.scope_group_map(objective_ids, catalogue.scope)
+        for objective in objective_ids:
+            group = groups[objective]
+            print(objective)
+            print(f"  group {group}   scope "
+                  f"{objectives.describe_scope(objective, args.scope)}")
+            for level, prompts in catalogue.scope[group].items():
+                print(f"  {level:<9} {len(prompts)} prompt(s)")
+        print("")
+        print(f"scope objectives: {', '.join(objective_ids)}")
+        return 0
+    catalogue = instructions.load_catalogue(args.instructions_file)
     for task, levels in catalogue.items():
         objective, preset = instructions.objective_for(task, args.objective_map)
         print(f"{task}")
@@ -275,29 +449,11 @@ def main(argv=None):
     farm_config.load_config()
     args = parse_args(argv)
     try:
-        catalogue = instructions.load_catalogue(args.instructions_file)
-        groups = instructions.resolve_task_groups(catalogue, args.tasks)
-        levels = instructions.resolve_levels(args.levels)
         if args.list_models:
             return print_models(args)
         if args.list_tasks:
-            return print_tasks(catalogue, args)
-        if args.smoke:
-            args.models = ["check_api"]
-            trials = instructions.smoke_trials(catalogue, groups, args.preset,
-                                               args.objective_map, args.seed)
-        else:
-            if str(args.model).strip().lower() == "all":
-                args.models = models_for_backend(read_models(args.models_file),
-                                                 args.backend, args.models_file)
-            else:
-                args.models = [args.model]
-            trials = instructions.expand_trials(
-                catalogue, args.models, args.backend, groups, levels, args.preset,
-                args.objective_map, args.seed, args.repeats)
-        if args.group_models:
-            # Two model ids that sanitise alike would silently share a folder.
-            instructions.model_folders(args.models)
+            return print_tasks(args)
+        trials = resolve_trials(args)
     except instructions.CatalogueError as exc:
         print(f"error: {exc}")
         return 2

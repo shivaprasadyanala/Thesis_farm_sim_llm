@@ -2,9 +2,11 @@
 
 import logging
 
+import requests
+
 from . import runtime
-from .api import api_post, refresh_state
-from .objectives import verify_episode_objective
+from .api import api_post, error_detail, refresh_state
+from .objectives import is_scope_id, verify_episode_objective
 from .tracking import reset_tracking
 
 logger = logging.getLogger(__name__)
@@ -34,11 +36,28 @@ def prepare_episode(args):
             # The goal is selected independently of the world: `--preset easy
             # --objective harvest_normal` is the easy farm scored on the harvest.
             payload["objective"] = args.objective
+        scope = getattr(args, "scope", None) or {}
+        if scope and is_scope_id(args.objective):
+            # Only a `scope_*` task has parameters, and only those keys travel:
+            # the server merges them over the task's own defaults
+            # (`sim/systems/scope_objectives.js`), so a key that is omitted here
+            # keeps the default instead of being reset to a harness guess.
+            payload["scope"] = dict(scope)
         if args.task:
             # No `task` key means the server keeps the objective text as
             # `world.task_text`, so the prompt and the HUD ask for the same thing.
             payload["task"] = args.task
-        result = api_post("/api/v1/reset", payload)
+        try:
+            result = api_post("/api/v1/reset", payload)
+        except requests.HTTPError as exc:
+            # A `scope_*` setup that cannot be built answers 400 `BAD_SCOPE` with
+            # the reason in the body (unknown crop, plot that does not exist, a
+            # `qty` the silo cannot hold). Nothing was reset - the sim builds the
+            # world before assigning it - so this is a clean abort, not a crash.
+            detail = error_detail(exc)
+            print(f"reset rejected: {detail}")
+            logger.error(f"reset rejected: {detail} payload={payload}")
+            raise SystemExit(4)
         runtime.state = result["state"]
         print(f"episode {result['episode']} preset={result['preset']} seed={result['seed']} "
               f"objective={runtime.state['objective']['id']}")
@@ -67,19 +86,24 @@ def resolve_task(args):
 
     Under `--objective-visibility hidden` the tail sentence ("the episode ends when
     the objective is complete, it fails after day N") is appended only when the goal
-    is visible: it names the deadline. A run that passes no `--task` at all has no
-    instruction left, so it says so loudly instead of pretending to be an
-    instruction-only episode - the objective prose is the only text there is.
+    is visible: it names the deadline. A legacy farm run that passes no `--task` at
+    all has no instruction left, so it says so loudly instead of pretending to be an
+    instruction-only episode - the objective prose is the only text there is. A
+    `scope_*` task is the exception that proves the rule: its id *is* the
+    instruction ("check whether plot 3 needs water"), the catalogue text is the
+    intended sentence, and the warning would fire on every `--objective all` episode
+    by design rather than by mistake.
     """
     if args.task:
         return args.task
     objective = runtime.state.get("objective") or {}
     text = objective.get("text") or runtime.state.get("task") or "farm the field"
     if not runtime.OBJECTIVE_VISIBLE:
-        print("warning: no --task given - the objective prose is the only instruction "
-              "and it is handed to the model verbatim (not an instruction-only episode)")
-        logger.warning("no --task given under --objective-visibility hidden: "
-                       f"falling back to the objective text {text!r}")
+        if not is_scope_id(objective.get("id")):
+            print("warning: no --task given - the objective prose is the only instruction "
+                  "and it is handed to the model verbatim (not an instruction-only episode)")
+            logger.warning("no --task given under --objective-visibility hidden: "
+                           f"falling back to the objective text {text!r}")
         return text
     deadline = objective.get("deadline_day", "?")
     return f"{text} The episode ends when the objective is complete (it fails after day {deadline})."

@@ -102,8 +102,11 @@ app.get('/api/v1/config', (req, res) => {
 
 // Any preset accepts any objective id, so listing them is what lets a client
 // (the Python baseline, a UI) pick a goal without duplicating `objective.js`.
+// `?scope=1` appends the `scope_*` single-action tasks (and lists them again
+// under `scope_objectives`); the bare call still returns only the three legacy
+// goals, which is what the presets and the v1 CLI `--objective` names refer to.
 app.get('/api/v1/objectives', (req, res) => {
-  res.json(sim.objectivesView());
+  res.json(sim.objectivesView({ scope: req.query.scope }));
 });
 
 app.get('/api/v1/schema', (req, res) => {
@@ -174,14 +177,35 @@ app.post('/api/v1/advance', (req, res) => {
 
 app.post('/api/v1/reset', (req, res) => {
   const body = req.body || {};
-  const state = sim.reset({
-    seed: body.seed,
-    preset: body.preset,
-    taskText: body.task,
-    objective: body.objective,
-    paused: body.paused,
-    speed: body.speed,
-  });
+  let state;
+  try {
+    state = sim.reset({
+      seed: body.seed,
+      preset: body.preset,
+      taskText: body.task,
+      objective: body.objective,
+      // Scope tasks only: the parameter overrides (`--scope-params`) and whether
+      // the task's own set-up world is applied ('auto' | 'none' | spec).
+      scope: body.scope,
+      initial_state: body.initial_state,
+      paused: body.paused,
+      speed: body.speed,
+    });
+  } catch (err) {
+    // A `scope_*` id the simulator cannot resolve is a client error, not a 500: the
+    // run would otherwise be scored against a goal it did not ask for. Nothing was
+    // assigned before the throw, so the running episode is untouched.
+    if (err && err.name === 'ScopeObjectiveError') {
+      return res.status(400).json({
+        ok: false,
+        reason: err.reason || 'BAD_SCOPE',
+        message: err.message,
+        scope: err.scope,
+        data: err.data || {},
+      });
+    }
+    throw err;
+  }
   broadcast(true);
   res.json({ ok: true, episode: sim.episode, preset: sim.world.preset, seed: sim.world.seed, state });
 });

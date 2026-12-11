@@ -181,7 +181,8 @@ a 200 L tank at 60 %, scripted weather, no pests, weeds, rovers or spoilage -
 scored on "Harvest 3 crops before the end of day 10" (+$60). Any preset accepts
 any id (`GET /api/v1/objectives` lists them), so a run can hold the goal fixed
 while the preset varies the difficulty (or the reverse). An unknown id falls back
-to `starter_easy` server-side, which is why the CLI validates it first.
+to `starter_easy` server-side, which is why the CLI validates it first; the
+single-action `scope_*` tasks below are the one exception, they never fall back.
 
 The baseline pins the rest of the run contract so that a log can be trusted: the
 `.log` is rewritten per run instead of appended (a `filemode='a'` bug mixed up to
@@ -281,12 +282,12 @@ deadline, state), `metrics`, the last events and the crop catalog.
 | --- | --- | --- |
 | GET | `/api/v1/health` | liveness, tick, episode, connected clients |
 | GET | `/api/v1/config` | presets, actions, reasons, crops, objectives, world constants |
-| GET | `/api/v1/objectives` | objective catalogue: `id`, `label`, `text`, `deadline_day`, `reward` |
+| GET | `/api/v1/objectives` | objective catalogue: `id`, `label`, `text`, `deadline_day`, `reward` (`?scope=1` adds the `scope_*` tasks and `scope_params`) |
 | GET | `/api/v1/state` | full observation (`?events=0` to trim) |
 | POST | `/api/v1/action` | one action (`include_state: true` echoes the state) |
 | POST | `/api/v1/actions` | batch of actions (`include_state`, `include_states`) |
 | POST | `/api/v1/advance` | `{minutes}` or `{ticks}` fast-forward |
-| POST | `/api/v1/reset` | `{seed, preset, task, objective, speed}` new episode |
+| POST | `/api/v1/reset` | `{seed, preset, task, objective, scope, initial_state, speed}` new episode |
 | POST | `/api/v1/pause` | `{paused}` |
 | POST | `/api/v1/speed` | `{speed}` 1..20 |
 | POST | `/api/v1/task` | set the task text shown in the HUD |
@@ -386,6 +387,50 @@ money bonus is *not* scored a second time), sets `objective_completed = 1` and
 stamps `completed_day`. Missing the deadline sets `is_failed` and ends the
 episode: no fine is subtracted, but the 50 points and the money bonus are gone
 and the agent stops there.
+
+### The single-action scope tasks
+
+The three goals above are farm goals: they run for days and are scored on
+counters. A *scope* task (`sim/systems/scope_objectives.js`) is the other kind of
+instruction - one target, one action, done or not:
+
+| id | instruction (defaults) | `scope_task` |
+| --- | --- | --- |
+| `scope_plant_single_plot` | Plant wheat in plot 3. | `plant_single_plot_task` |
+| `scope_plant_two_plots` | Plant wheat in plot 3 and plot 9. | `plant_two_plots_task` |
+| `scope_till_only` | Till plot 3. | `till_only_task` |
+| `scope_water_only` | Water plot 3. | `water_only_task` |
+| `scope_harvest_only` | Harvest the crop in plot 3. | `harvest_only_task` |
+| `scope_sell_only` | Sell 5 kg of wheat from the silo. | `sell_only_task` |
+| `scope_inspect_only` | Inspect plot 3 and report whether it needs water. | `inspect_only_task` |
+
+Each one owns a **set-up world** applied by `prepare()` when the episode starts:
+the target plot is tilled, a crop is ripe, the silo holds the kilos to sell, the
+farmer stands on or beside the target facing it. The set-up is free - it does not
+tick the clock, spend energy or move a single metric - so a scope run and a farm
+run start from the same score, and the same seed still produces the same digest.
+`initial_state: 'none'` skips it when the task should be checked against a plain
+farm instead.
+
+Parameters (`plot_a`, `plot_b`, `crop`, `qty`, `truth`) are settable per episode
+and resolved into `world.objective.scope`; `world.objective.expect` records the
+ground truth at set-up (e.g. whether plot 3 actually needed water), so an answer
+can be graded later without re-deriving it from a world that has dried out since.
+A plot can be named either way - `plot 3` (how the instruction catalogue in
+`project_code/Indirect_instructions.py` writes it) or `p03` (the world's id).
+
+```bash
+curl -X POST localhost:3000/api/v1/reset -H 'Content-Type: application/json' \
+  -d '{"preset":"easy","seed":1,"objective":"scope_plant_single_plot",
+       "scope":{"crop":"corn","plot_a":"p11"}}'
+```
+
+Unlike the legacy ids, a `scope_*` id that cannot be resolved is a **client
+error**, not a silent fallback: an unknown task, crop, plot, parameter or
+`initial_state` answers `400 {reason: "BAD_SCOPE", message, scope, data}` and the
+running episode is left exactly as it was, because nothing is assigned before
+resolution succeeds. `GET /api/v1/objectives?scope=1` lists the tasks (and
+`scope_params`); the bare catalogue still returns only the three legacy goals.
 
 ### A worked example
 

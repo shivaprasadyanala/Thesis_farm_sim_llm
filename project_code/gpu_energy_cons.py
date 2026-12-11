@@ -556,30 +556,12 @@ def main(argv=None):
         print("")
     args = cli.parse_args(raw)
 
+    if args.list_models or args.list_tasks:
+        # The previews are the plain batch's: no episode, no envelope.
+        return cli.main(raw)
+
     try:
-        catalogue = instructions.load_catalogue(args.instructions_file)
-        groups = instructions.resolve_task_groups(catalogue, args.tasks)
-        levels = instructions.resolve_levels(args.levels)
-        if args.list_models or args.list_tasks:
-            # The previews are the plain batch's: no episode, no envelope.
-            return cli.main(raw)
-        if args.smoke:
-            args.models = ["check_api"]
-            trials = instructions.smoke_trials(catalogue, groups, args.preset,
-                                               args.objective_map, args.seed)
-        else:
-            if str(args.model).strip().lower() == "all":
-                args.models = cli.models_for_backend(
-                    cli.read_models(args.models_file), args.backend,
-                    args.models_file)
-            else:
-                args.models = [args.model]
-            trials = instructions.expand_trials(
-                catalogue, args.models, args.backend, groups, levels, args.preset,
-                args.objective_map, args.seed, args.repeats)
-        if args.group_models:
-            # Two model ids that sanitise alike would share one folder.
-            instructions.model_folders(args.models)
+        trials = cli.resolve_trials(args)
     except instructions.CatalogueError as exc:
         print(f"error: {exc}")
         return 2
@@ -696,6 +678,13 @@ def main(argv=None):
         print("")
         print(f"aggregate: {json_path}")
         print(f"results:   {csv_path}")
+    if args.figures:
+        # The batch's own figures, from the folder's recorded episodes - so an
+        # energy batch does not need a second `python -m ...plots` call to look
+        # like the run it documents.
+        from instruction_catalogue import plots
+        print("")
+        plots.main(["--log-folder", args.log_folder])
     if failures:
         print(f"{len(failures)} episode(s) failed: "
               f"{'; '.join(trial.label for trial in failures)}")

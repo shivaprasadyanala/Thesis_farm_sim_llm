@@ -53,6 +53,10 @@ function plotView(world, plot, hidden) {
     fertility: round(plot.soil.fertility, 3),
     band: soilSystem.moistureBand(plot, def),
     needs_water: crop ? soilSystem.needsWater(plot, def) : plot.soil.moisture < 0.35,
+    // -1 = never; lets an agent see that it already inspected/harvested this plot
+    // (the scope tasks ask exactly that, e.g. `scope_inspect_only`).
+    last_inspected_tick: plot.last_inspected_tick ?? -1,
+    last_harvest_tick: plot.last_harvest_tick ?? -1,
     crop,
   };
 }
@@ -192,6 +196,13 @@ function observe(world, options = {}) {
       progress: world.objective.progress,
       is_complete: world.objective.is_complete,
       is_failed: world.objective.is_failed,
+      // `scope` carries the resolved parameters of a `scope_*` task (null for the
+      // three legacy goals); `expect` is the ground truth recorded at set-up, which
+      // is what lets a harness grade "does plot 3 need water?" without re-deriving
+      // it from a world that has dried out since.
+      scope: world.objective.scope || null,
+      expect: world.objective.expect || null,
+      initial_state: world.objective.initial_state || null,
     },
     // Both scores: `score` is the live v1 signal (what the sim paid and what the
     // shaped reward is built from), `score_v2` the bounded one the harness

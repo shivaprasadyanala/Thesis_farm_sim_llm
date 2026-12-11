@@ -107,6 +107,14 @@ def summarise_run(args, stem):
 
     metrics = runtime.state["metrics"]
     objective = runtime.state["objective"]
+    # `scope_*` tasks are parameterised, so the summary names the parameters the
+    # reset actually set up (the task's own defaults included, not only the
+    # `--scope` overrides) and the ground truth the sim computed. The second is
+    # what makes a free-text `inspect` answer gradeable after the fact:
+    # `expect.needs_water` is the sim's answer, re-deriving it from a world that
+    # has moved on is not equivalent. `None` for a legacy farm objective.
+    objective_scope = objective.get("scope") or None
+    objective_expect = objective.get("expect") or None
     points_gained_object = {
         "objective_completed": int(metrics.get("objective_completed", 0)),
         "harvests": int(metrics.get("harvests", 0)),
@@ -243,8 +251,19 @@ def summarise_run(args, stem):
         # the same world/goal are only comparable when this agrees, and it is the one
         # field a resumed or re-analysed episode must not have to guess.
         "objective_visible": runtime.OBJECTIVE_VISIBLE,
+        "objective_scope": objective_scope,
+        "objective_expect": objective_expect,
         "seed": runtime.state["seed"],
         "task": runtime.state["task"],
+        # The wording is a variable of this harness (`--levels` / `--phrasing`) and
+        # the repetition is one of `--repeats`. Without them a matrix of the same
+        # task is a folder of summaries that differ by seed alone, and the
+        # direct/indirect/implicit comparison would have to be read back out of the
+        # task text. `None`/1 for a plain single-episode run.
+        "instruction_level": getattr(args, "instruction_level", None) or None,
+        "instruction_phrasing": getattr(args, "instruction_phrasing", None) or None,
+        "repeat": int(getattr(args, "repeat", 1) or 1),
+        "no_of_repeats": int(getattr(args, "no_of_repeats", 1) or 1),
         "days_played": runtime.state["time"]["day"],
         "tick": runtime.state["tick"],
         "max_steps": args.max_steps,

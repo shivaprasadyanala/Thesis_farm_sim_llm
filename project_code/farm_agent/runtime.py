@@ -83,6 +83,14 @@ stop_reason = ""           # how the last episode ended (written to the summary)
 #: `farm_agent.objectives.load_objective_catalogue`.
 objective_catalog = []
 preset_objectives = {}
+#: The two halves of that catalogue, kept apart because they answer different
+#: questions: `legacy_objectives` are the three "farm the field" goals a preset
+#: assigns, `scope_objectives` the `scope_*` one-plot tasks (`--objective all`
+#: sweeps exactly this list, in the server's order). `scope_params` is the
+#: vocabulary `--scope` accepts (`crop`, `plot_a`, `plot_b`, `qty`, `truth`).
+legacy_objectives = []
+scope_objectives = []
+scope_params = []
 
 #: Whether the model is *told* what it is scored on (`--objective-visibility`).
 #: This is an experimental condition, not a cosmetic flag. ``False`` (the default,

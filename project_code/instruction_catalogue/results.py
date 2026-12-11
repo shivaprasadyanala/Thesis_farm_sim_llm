@@ -312,6 +312,12 @@ def write(args, trials):
         ("repeats", args.repeats),
         ("preset_requested", args.preset),
         ("objective_map", args.objective_map),
+        # `--objective` sweeps record their own selectors: the ids are in the
+        # `task` column of every row, but the resolved scope is what makes the
+        # prompt reproducible (`--scope` overrides plus the task's defaults).
+        ("objective_requested", getattr(args, "objective", "")),
+        ("scope", getattr(args, "scope", None) or {}),
+        ("phrasing", getattr(args, "phrasing", "all")),
         ("max_steps", args.max_steps),
         ("llm_timeout", args.llm_timeout),
         ("max_advance_ticks", args.max_advance_ticks),

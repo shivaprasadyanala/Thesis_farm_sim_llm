@@ -78,12 +78,16 @@ a conda env in `my_env/`):
 | `--nvidia` | off | talk to the hosted NVIDIA NIM endpoint in the `nvidia:` block instead (same loop as `--vllm`, mutually exclusive with it) |
 | `--url` | config / `:3111` | farm-sim base URL (`--url` > `server_urls.farm_sim_url` > `http://127.0.0.1:3111`) |
 | `--preset` | `easy` | `easy`, `normal`, `hard` - chooses the **world** (money, seeds, tank, weather, pests, rovers, fog) |
-| `--objective` | preset default | objective id from the server - chooses the **goal** only (`--list-objectives`) |
-| `--list-objectives` | - | print the server's objective catalogue and each preset's default, then exit |
+| `--objective` | preset default | objective id from the server - chooses the **goal** only (`--list-objectives`). `all` runs every `scope_*` task the server publishes, one fresh episode each |
+| `--scope` | the task's defaults | `KEY=VALUE`, repeatable or comma separated (`crop`, `plot_a`, `plot_b`, `qty`, `truth`): overrides a parameter of a `scope_*` task. Every parameter already has a default, so the flag is optional - `--objective scope_sell_only` alone is the default wheat / 5 kg / plot 3 task |
+| `--list-objectives` | - | print the server's objective catalogue (farm goals and scope tasks, with each scope task's defaults and instruction group) and each preset's default, then exit |
 | `--seed` | `1` | RNG seed of the episode (weather, market, plot draw); `(seed, actions)` fully determines a run |
 | `--task` | the objective text | rewrites the instruction wording; the objective stays what is scored |
+| `--levels` | off | run the same task at one or more directness levels of `Indirect_instructions.py` - `direct`, `indirect`, `implicit`, or `all` / a comma list - one episode per (level, phrasing). The objective, the preset and the goal stay fixed, only the sentence changes: that is what makes the three comparable |
+| `--phrasing` | `1` | which phrasing(s) of each level: `1`, `2`, `3`, `1,3` or `all` |
+| `--repeats` | `1` | episodes per (task, level, phrasing); repeat `r` runs seed `--seed + r - 1`, so the levels of one cell meet the same worlds |
 | `--objective-visibility` | `hidden` | `hidden` makes the `--task` text the only statement of the goal: the objective line, its progress/deadline/reward, the PLAN arithmetic and the days-to-the-deadline half of the `budget:` line are dropped from the prompt and from every observation, and a goal-agnostic `session:` counter takes their place; `shown` is the pre-ablation rendering byte for byte, and the 675-episode catalogue is that arm |
-| `--max-steps` | `60` | LLM steps; the remaining budget is printed in every observation |
+| `--max-steps` | `60` farm / `15` scope | LLM steps; the remaining budget is printed in every observation. A `scope_*` episode is one action on one plot, so it gets the short budget unless this flag says otherwise |
 | `--llm-timeout` | `300` | seconds per LLM reply; 60 s was too short for a 27B turn over a crowded proxy (a turn that times out ends the episode as `llm_error`). A transport failure is retried twice (5 s, 10 s) before the turn is given up, and `ollama.keep_alive` keeps the weights loaded between turns |
 | `--max-advance-ticks` | `120` | cap on one `advance` (120 ticks = 1 game day, `0` = off); also capped at the objective deadline |
 | `--log-folder` | `../experiments/test_logs_baseline_farm_sim` | where the artefacts go |
@@ -106,6 +110,65 @@ python agentic_approach_baseline_farm_sim.py --model qwen3:8b --preset easy \
 # what can the server score, and which goal does each preset pick?
 python agentic_approach_baseline_farm_sim.py --list-objectives
 
+# one scope task, with the task's own defaults (wheat, plot 3, 5 kg, dry)
+python agentic_approach_baseline_farm_sim.py --vllm --objective scope_sell_only --tag _sell
+
+# the same task moved to another crop and amount (qty/crop are optional)
+python agentic_approach_baseline_farm_sim.py --vllm --objective scope_sell_only `
+  --scope crop=corn qty=3 --preset easy --seed 1 --tag _sell_corn
+
+# all seven scope tasks, one fresh episode each, 15 steps apiece
+python agentic_approach_baseline_farm_sim.py --vllm --objective all --preset easy --seed 1
+
+# one parameter at a time; the rest keep their defaults
+python agentic_approach_baseline_farm_sim.py --vllm --objective scope_inspect_only `
+  --scope truth=moist --tag _inspect_moist
+```
+
+`--objective all` writes one artefact set per task: the tag gains the task id, so
+`<model>_easy_seed1_scope_sell_only.log` / `_summary.json` sits next to the other
+six. A task the server refuses (400 `BAD_SCOPE`) is reported and skipped instead
+of ending the sweep.
+
+```powershell
+# one task, three wordings, three seeds each: 9 episodes, 3 worlds, 3 phrasings of
+# the same request
+python agentic_approach_baseline_farm_sim.py --vllm --objective scope_sell_only `
+  --levels all --repeats 3 --preset easy --seed 1 --tag _levels
+
+# every phrasing the catalogue has for one level ("Till plot 3." and its two twins)
+python agentic_approach_baseline_farm_sim.py --vllm --objective scope_till_only `
+  --levels direct --phrasing all --tag _till_direct
+
+# the seven scope tasks x three levels x two seeds = 42 episodes, one process
+python agentic_approach_baseline_farm_sim.py --vllm --objective all --levels all `
+  --repeats 2 --preset normal --seed 10
+
+# the wording follows --scope, because it is the sentence the episode really sets up
+python agentic_approach_baseline_farm_sim.py --vllm --objective scope_sell_only `
+  --scope crop=corn qty=3 --levels indirect      # "3 kg of corn from the silo should be sold."
+```
+
+`--levels` takes the sentence from `Indirect_instructions.py` - the group is the
+`scope_task` the server publishes for a `scope_*` objective (`tasks` for
+`starter_easy` / `harvest_normal` / `profit_hard`) - and fills its placeholders
+from the parameters the episode will actually reset with (the task's defaults
+plus `--scope`). Everything else is untouched: same preset, same seed, same
+objective, so a difference between the three arms is a difference in wording.
+
+A run is ordered objective -> level -> phrasing -> repeat, and repeat `r` runs
+seed `--seed + r - 1` (the relation `instruction_catalogue` documents). With
+`--levels all --repeats 3 --seed 1` the direct episodes run seeds 1, 2, 3, then
+the indirect ones run 1, 2, 3 again: every wording of a cell is scored on the
+same three worlds.
+
+Each episode's tag gains `<objective>_<level>_p<phrasing>` plus `_r<repeat>` when
+`--repeats` > 1 (`qwen3:8b_easy_seed1_scope_sell_only_implicit_p2_r3`), and
+`_summary.json` records `instruction_level`, `instruction_phrasing`, `repeat` and
+`no_of_repeats`, so a matrix can be aggregated without reading the prompts back.
+
+```powershell
+
 # OpenAI-compatible vLLM behind the DGX proxy (model comes from config.yaml)
 python agentic_approach_baseline_farm_sim.py --vllm --preset normal --seed 2 --llm-timeout 180
 python agentic_approach_baseline_farm_sim.py --vllm --model Qwen/Qwen3.8-27B-FP8 --max-steps 30
@@ -120,6 +183,11 @@ python agentic_approach_baseline_farm_sim.py --model qwen3:8b --no-reset --reset
 # smoke tests that need no model
 python agentic_approach_baseline_farm_sim.py --check-api --preset normal
 python -m farm_agent --check-api
+
+# offline checks: flags, plan, wording - no server, no model
+python test_scope_cli.py
+python test_levels_cli.py
+python -m instruction_catalogue --model all --dry-run
 ```
 
 ## `config.yaml`
@@ -167,23 +235,33 @@ the preset, `1` for the seed).
 3. **Goal check** - `--list-objectives` prints the catalogue and exits. Otherwise
    `objectives.validate_objective` rejects an unknown id (exit 2) *before*
    anything is reset, because the server silently falls back to `starter_easy`
-   for an id it does not know.
+   for an id it does not know. `--objective all` expands to every `scope_*` task
+   the server publishes and `--scope` keys are checked against the served
+   vocabulary, so a typo never costs a reset.
 4. **Served constants** - `GET /api/v1/config` gives the crop economics, preset
    values, `minutes_per_tick` and `ticks_per_day`, so the prompt quotes the
    numbers this build actually scores instead of stale literals.
-5. **Logging** - the stem and the `.log` file (`config.setup_logging`).
-6. **Episode** - `episode.prepare_episode` posts
-   `{preset, seed, objective?, task?}` to `/api/v1/reset` (or keeps the running
-   one with `--no-reset`, resuming it if it was paused) and then verifies that the
-   episode really scores the expected objective - a mismatch aborts with exit 3.
-7. **Tools** - `GET /api/v1/tools` becomes the Ollama/OpenAI tool schemas. A tool
+5. **Plan** - `levels.plan_runs` turns `--objective` / `--levels` / `--phrasing` /
+   `--repeats` into the list of episodes: one run per (task, level, phrasing,
+   repeat), each with its sentence from `Indirect_instructions.py` and its seed
+   (`--seed + repeat - 1`). Without those two flags the list has one entry per
+   job, i.e. exactly the single-episode harness.
+6. **Logging** - the stem and the `.log` file (`config.setup_logging`).
+7. **Episode** - `episode.prepare_episode` posts
+   `{preset, seed, objective?, scope?, task?}` to `/api/v1/reset` (or keeps the
+   running one with `--no-reset`, resuming it if it was paused) and then verifies
+   that the episode really scores the expected objective - a mismatch aborts with
+   exit 3, and a refused `scope_*` set-up (400 `BAD_SCOPE`) exits 4 with the
+   server's own reason. `scope` carries only the `--scope` overrides: the server
+   merges them over the task's own defaults.
+8. **Tools** - `GET /api/v1/tools` becomes the Ollama/OpenAI tool schemas. A tool
    the server advertises without a local wrapper is a hard error, so the model
    can never be offered something the harness cannot execute.
-8. **Loop** - `agent.run_agent` (Ollama) or `agent.run_agent_openai` (`--vllm`,
+9. **Loop** - `agent.run_agent` (Ollama) or `agent.run_agent_openai` (`--vllm`,
    `--nvidia`); all of them use the same prompt, tools, nudges and stop reasons.
-9. **Reporting** - `reporting.summarise_run` re-reads the state, prints the points,
-   writes `_latency.png` and `_summary.json`, and `--reset-after` starts a fresh
-   episode.
+10. **Reporting** - `reporting.summarise_run` re-reads the state, prints the points,
+    writes `_latency.png` and `_summary.json`, and `--reset-after` starts a fresh
+    episode.
 
 ## The loop, step by step
 
@@ -488,6 +566,7 @@ model that farmed fewer days.
 | `budget` | tick/minute maths, `budget_to_text`, `clamp_advance` |
 | `rendering` | the `CURRENT STATE` block and the field grid |
 | `objectives` | catalogue, validation, post-reset verification |
+| `levels` | `--levels` / `--phrasing` / `--repeats`: the episode plan and the instruction wording read from `Indirect_instructions.py` |
 | `episode` | reset / adopt, `resolve_task` |
 | `served` | the served constants the prompt may quote |
 | `tools` | 18 action wrappers and the tool schemas sent to the model |
@@ -572,6 +651,10 @@ Every run writes three artefacts into `--log-folder` (default
 The `model` part is sanitised (`:`, `.`, `/`, `\` become `_`), and the objective is
 **not** part of the name: the same model, preset and seed replaying a different
 objective overwrites the previous artefacts - pass `--tag` for such a sweep.
+`--objective all` does that for you: the tag gains the task id, so the seven
+episodes of one sweep never collide. `--levels` / `--repeats` extend the tag the
+same way (`_<task>_<level>_p<n>_r<n>`), so a sweep of 189 episodes writes 189
+distinct sets.
 
 `_summary.json` keys (written by `reporting.summarise_run`):
 
@@ -580,6 +663,8 @@ objective overwrites the previous artefacts - pass `--tag` for such a sweep.
 | `model`, `llm_backend`, `base_url`, `preset`, `seed`, `task`, `days_played`, `tick` | what was run, on which server (`llm_backend`: `ollama`, `vllm` or `nvidia`) |
 | `objective_requested`, `objective` | what was asked for vs. what the episode reports (`id`, `text`, `deadline_day`, `reward`, `progress`, `is_complete`, `is_failed`) |
 | `objective_visible` | `false` under `--objective-visibility hidden`: the objective, its progress, the deadline and the reward never reached the model; a summary written before the flag existed has no key and was rendered `shown` |
+| `objective_scope`, `objective_expect` | a `scope_*` episode only: the parameters the reset set up (the task's defaults with `--scope` on top) and the ground truth the sim computed (`expect.needs_water`, the crop/plot it prepared), so a free-text `inspect` answer is gradeable after the fact; `null` for a farm objective |
+| `instruction_level`, `instruction_phrasing`, `repeat`, `no_of_repeats` | a `--levels` run: which wording drove the episode (`direct` / `indirect` / `implicit`, the 1-based sentence in that level, this repeat out of the total) - `instruction_level` and `instruction_phrasing` are `null` and both counts `1` for a plain run |
 | `metrics` | the server's counters **and `score`** - see [Scoring](#scoring-how-a-run-is-judged) |
 | `points_gained` | `metrics.score` - the number to put in a results table |
 | `points_gained_object` | `objective_completed`, `harvests`, `kg_harvested`, `kg_sold`, `earned`, `spent`, `crops_died` |
