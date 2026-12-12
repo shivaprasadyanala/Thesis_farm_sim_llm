@@ -25,6 +25,9 @@ def main(argv=None):
     # observation: `hidden` (default) keeps the goal out of every text the model
     # reads, so the instruction is the only channel to it.
     runtime.OBJECTIVE_VISIBLE = args.objective_visibility == "shown"
+    # ... and which prompt states the job at all (`--prompt-profile`): `manager` is
+    # the legacy farm-manager text, `bounded` makes the instruction the only plan.
+    runtime.PROMPT_PROFILE = args.prompt_profile
 
     print(f"farm-sim: {runtime.base_url}")
     print(f"model: {args.model or '(none - check-api)'} @ {config.llm_endpoint(args)}")
@@ -144,6 +147,10 @@ def main(argv=None):
               + ("" if runtime.OBJECTIVE_VISIBLE else
                  " (the instruction is the only statement of the goal)"))
         logger.info(f"objective visibility: {args.objective_visibility}")
+        print(f"prompt profile: {runtime.PROMPT_PROFILE}"
+              + ("" if runtime.PROMPT_PROFILE == "manager" else
+                 " (the task-scope policy replaces the farm-manager doctrine)"))
+        logger.info(f"prompt profile: {runtime.PROMPT_PROFILE}")
 
         if args.check_api:
             started = time.time()

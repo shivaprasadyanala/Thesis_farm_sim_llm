@@ -285,6 +285,10 @@ def summarise_run(args, stem):
         # the same world/goal are only comparable when this agrees, and it is the one
         # field a resumed or re-analysed episode must not have to guess.
         "objective_visible": runtime.OBJECTIVE_VISIBLE,
+        # The prompt the episode ran under (`--prompt-profile`). `manager` is the
+        # legacy text every earlier batch used, `bounded` the scope-policy arm; two
+        # runs on the same task are only comparable when this agrees.
+        "prompt_profile": runtime.PROMPT_PROFILE,
         "objective_scope": objective_scope,
         "objective_expect": objective_expect,
         # The scope-compliance read-out of a `scope_*` episode (`scope_score`):

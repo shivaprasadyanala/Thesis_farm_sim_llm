@@ -175,6 +175,15 @@ def build_parser():
                           "goal-agnostic `session:` counter line instead), `shown` "
                           "reproduces the prompt of the recorded runs. Recorded in "
                           "every summary and in the `objective_visibility` CSV column")
+    run.add_argument("--prompt-profile", type=str, default="manager",
+                     choices=["manager", "bounded"],
+                     help="which system prompt each episode runs: `manager` (default) "
+                          "is the legacy farm-manager text every recorded batch used, "
+                          "`bounded` replaces the standing farm strategy with a scope "
+                          "policy (the same mechanics, WORLD block, snapshot and tool "
+                          "catalogue), so a bounded instruction does not have to "
+                          "compete with a standing farm agenda. Recorded in every "
+                          "summary and in the `prompt_profile` CSV column")
     run.add_argument("--trial-timeout", type=float, default=0.0,
                      help="hard wall-clock cap per episode in seconds (0 = off; a "
                           "stuck backend then hangs the batch)")

@@ -135,12 +135,14 @@ Per batch, in the root:
   alone reproduces the prompt of every row.
 * `_catalogue_<backend>_seed<seed><tag>.csv` - long format, one row per episode
   (model, task, level, prompt index, repeat, seed, preset, objective, objective
-  visibility, points, completed, scope violations, attempted scope violations,
+  visibility, prompt profile, points, completed, scope violations, attempted
+  scope violations,
   completed in scope, stop reason, LLM/tool calls, seconds per LLM
   request, seconds per tool call, seconds per episode, days played, summary path,
-  prompt text). `objective_visibility` is read back from the child's summary, and
-  a summary without the key counts as `shown` - never pool those rows with
-  `hidden` ones.
+  prompt text). `objective_visibility` and `prompt_profile` are read back from the
+  child's summary; a summary without `objective_visible` counts as `shown` and
+  one without `prompt_profile` as `manager` - never pool those rows with
+  `hidden` / `bounded` ones.
 * `--smoke` names them `_catalogue_smoke_...`, so a scripted check never overwrites
   a real aggregate.
 
@@ -251,6 +253,7 @@ Two kinds of `.png` share these column names, and they answer different question
 | `--url`, `--vllm`, `--nvidia` | as for one episode (default: Ollama, `config.yaml`) |
 | `--max-steps`, `--llm-timeout`, `--max-advance-ticks` | passed to every episode; `--max-steps` defaults to 60, and to 15 for a `--objective` sweep |
 | `--objective-visibility {hidden,shown}` | passed to every episode; `hidden` (default) keeps the goal in the `--task` text alone, `shown` restores the objective line, progress, deadline, reward and the PLAN arithmetic (the rendering the 675-episode catalogue used) |
+| `--prompt-profile {manager,bounded}` | passed to every episode: `manager` (default) is the farm-manager text of every recorded batch, `bounded` replaces it with a task-scope policy (same mechanics, `WORLD` block, snapshot and tool catalogue) - recorded in the summary and carried as the `prompt_profile` CSV column |
 | `--preset`, `--objective-map` | world / goal overrides (`default` = the table above) |
 | `--objective`, `--scope` | sweep the `scope_*` objectives of the catalogue's `scope_tasks` half, with `k=v` parameter overrides |
 | `--phrasing` | `all` or the 1-based wordings to run, e.g. `3` or `1,3` (the position stays in the stem as `_p<n>`) |

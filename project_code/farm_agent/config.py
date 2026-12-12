@@ -261,6 +261,20 @@ def parse_args(argv=None):
                              "`session:` counter line is printed instead), 'shown' "
                              "restores the pre-ablation prompt. Scoring, stopping and "
                              "the summary are the same either way")
+    # The second condition of the same experiment: *which* prompt states the job.
+    # `manager` is the farm-manager text - and therefore every recorded batch - while
+    # `bounded` casts the model as the executor of the `--task` instruction. Both
+    # carry the same mechanics, WORLD block, snapshot and tool catalogue, so a
+    # two-arm comparison differs in the standing orders and in nothing else.
+    parser.add_argument("--prompt-profile", type=str, default="manager",
+                        choices=list(runtime.PROMPT_PROFILES), dest="prompt_profile",
+                        help="which system prompt the episode runs: 'manager' "
+                             "(default) is the legacy farm-manager text every recorded "
+                             "batch used, i.e. a general farm strategy that can compete "
+                             "with a bounded --task; 'bounded' casts the model as the "
+                             "executor of the instruction and puts everything the "
+                             "instruction does not name out of scope. Recorded as "
+                             "`prompt_profile` in every summary and in the log")
     # 60, not 50: the recorded `hard` episode's critical path was 54 steps (plant
     # day 1 -> two corn harvests -> carry -> two `sell`s -> the second wheat
     # harvest -> its sale) and it ended at step 50 holding $167 of unsold produce,

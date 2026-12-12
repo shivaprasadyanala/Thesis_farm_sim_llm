@@ -206,7 +206,8 @@ def build_command(args, trial):
     episode and the child's own verification then checks that claim.
     ``--objective-visibility`` is always passed too: the catalogue batch is the one
     caller that must never inherit the child's default, or half the matrix would
-    silently run in the other condition.
+    silently run in the other condition. ``--prompt-profile`` travels the same way:
+    the arm is a property of the batch, not of whichever default the child carries.
 
     A ``--objective`` sweep adds ``--scope k=v`` and nothing else: the instruction
     is already the final sentence (`Trial.prompt`), so a ``--levels`` flag would
@@ -223,7 +224,10 @@ def build_command(args, trial):
                "--max-steps", str(args.max_steps),
                "--llm-timeout", str(args.llm_timeout),
                "--max-advance-ticks", str(args.max_advance_ticks),
-               "--objective-visibility", args.objective_visibility]
+               "--objective-visibility", args.objective_visibility,
+               # `getattr`: a namespace built by an older caller still means the
+               # recorded arm, exactly like the child's own default.
+               "--prompt-profile", getattr(args, "prompt_profile", "manager")]
     scope = getattr(args, "scope", None) or {}
     if scope:
         # Only the explicit overrides: the task's own defaults stay the child's
@@ -296,6 +300,10 @@ def run(args, trials):
     print(f"objective visibility: {args.objective_visibility}"
           + ("" if args.objective_visibility == "shown" else
              " (the catalogue instruction is the only statement of the goal)"))
+    profile = getattr(args, "prompt_profile", "manager")
+    print(f"prompt profile: {profile}"
+          + ("" if profile == "manager" else
+             " (the task-scope policy replaces the farm-manager doctrine)"))
     if args.group_models:
         for model, folder in instructions.model_folders(args.models).items():
             print(f"  {model:<30} {os.path.join(args.log_folder, folder)}")
