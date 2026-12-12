@@ -12,9 +12,11 @@
 ollama:
   - qwen3:8b
   - gpt-oss:20b
-  - nemotron-3-nano:4b
+  #- nemotron-3-nano:4b
   - gemma4:26b
   - qwen3.8:27b
+  - inkling-2-mini
+  - nemotron-3.5-bolt:e4b
 
 vllm:
   - Qwen/Qwen3.8-27B

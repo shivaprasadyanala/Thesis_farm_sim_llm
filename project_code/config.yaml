@@ -68,6 +68,7 @@ ollama:
   num_ctx_per_model:
     "gpt-oss:20b": 70000
     "qwen3.8:27b": 100000
+    "inkling-2-mini": 100000
 
 # OpenAI-compatible server used by `--vllm` (vLLM behind the DGX proxy). The
 # model id is the one the server lists under /v1/models - `--model` still wins,

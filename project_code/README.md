@@ -207,6 +207,9 @@ python test_scope_score.py --log-folder ../experiments/scope_tasks   # + replay 
 python -m farm_agent.scope_score ../experiments/scope_tasks          # the replay alone
 python test_levels_cli.py
 python -m instruction_catalogue --model all --dry-run
+
+# the figures and the written summary of a recorded scope batch
+python action_scope_plots.py --log-folder ../experiments/scope_tasks_main
 ```
 
 ## `config.yaml`
@@ -799,6 +802,38 @@ plot->tile map of the episode, which makes a bare `harvest` as scoreable as a
 An episode whose summary claims calls but left no record of them (no
 `action_log`, no `.log`) is printed as `not scoreable` and has no block at all -
 `0` there would read as a clean run.
+
+### Turning a batch into figures and a summary
+
+`scope_score` prints a table; `action_scope_plots.py` turns the same replay into
+the material a section of the thesis needs - six figures, two CSVs and a written
+summary - in `<batch>/scope_report/`:
+
+```powershell
+# the per-model batch, into ../experiments/scope_tasks_main/scope_report
+python action_scope_plots.py
+python action_scope_plots.py --log-folder ../experiments/scope_tasks_main --dpi 200
+python action_scope_plots.py --log-folder ../experiments/scope_tasks --out-folder ..\tmp\scope
+```
+
+| file | what it answers |
+| --- | --- |
+| `violations_by_task.png` | how much, and how often, each task was left - one bar per model, two panels |
+| `violations_by_level.png` | the same per instruction level (`direct`/`indirect`/`implicit`) |
+| `violation_categories.png` | the kind of over-reach (`wrong_target`, `wrong_type`, `delegation`, ...) per model and per task |
+| `model_task_heatmap.png` | which model on which task is the problem, and where it still finished in scope |
+| `outcomes_by_model.png` | reached / reached in scope / never left, plus refused attempts and unresolved targets |
+| `violations_ecdf.png` | share of a model's episodes with at least *k* violations - a habit vs. one bad episode |
+| `scope_cells.csv` | one row per model x task x level cell, the numbers the figures draw |
+| `scope_episodes.csv` | one row per episode, the evidence behind every cell |
+| `scope_summary.md` | the batch/model/task/level tables, the ten worst episodes, and the caveats |
+
+The figures use the batch's own model names (ordered alphabetically), colour per
+model, and never draw a refusal as a violation: an `ok: false` call is an
+*attempt*. `scope_summary.md` states the four caveats the batch forces - where the
+level came from (the summary or the stem), why some targets are unresolved, that
+a transcript-replayed `harvest` needs the field listing, and that `clean` is not
+`completed_in_scope`.
 
 ## Troubleshooting
 
