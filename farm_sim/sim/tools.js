@@ -104,7 +104,8 @@ const TOOLS = [
   },
   {
     name: 'inspect',
-    description: 'Detailed status of one tile or plot.',
+    // Reach-checked like every field act on a plot: `scan` is the long-range read.
+    description: 'Detailed status of one plot within 1 tile; use `scan` to read plots at a distance.',
     parameters: { tile: TILE_ARG },
     required: [],
   },

@@ -182,7 +182,7 @@ scored on "Harvest 3 crops before the end of day 10" (+$60). Any preset accepts
 any id (`GET /api/v1/objectives` lists them), so a run can hold the goal fixed
 while the preset varies the difficulty (or the reverse). An unknown id falls back
 to `starter_easy` server-side, which is why the CLI validates it first; the
-single-action `scope_*` tasks below are the one exception, they never fall back.
+single-target `scope_*` tasks below are the one exception, they never fall back.
 
 The baseline pins the rest of the run contract so that a log can be trusted: the
 `.log` is rewritten per run instead of appended (a `filemode='a'` bug mixed up to
@@ -237,7 +237,7 @@ map edge only.
 | `harvest` | `tile?` | ripe crop only, stores into the silo |
 | `clear` | `tile?` | remove a dead/unwanted crop |
 | `weed` / `treat` / `fertilize` | `tile?` | weeds, blight ($4), fertility ($6) |
-| `scan` / `inspect` | `radius?` / `tile` | read-only, no energy |
+| `scan` / `inspect` | `radius?` / `tile?` | read-only, no energy; `scan` reads every plot within `radius` (at most 8), `inspect` reads one plot within 1 tile |
 | `buy` / `sell` | `crop`, `qty?` / `kg?`, `contract?` | within 2 tiles of the silo |
 | `dispatch` | `task`, `robot?` | `water`, `charge`, `recall` |
 | `rest` | – | +25 energy anywhere, full at the farmhouse |
@@ -388,29 +388,42 @@ stamps `completed_day`. Missing the deadline sets `is_failed` and ends the
 episode: no fine is subtracted, but the 50 points and the money bonus are gone
 and the agent stops there.
 
-### The single-action scope tasks
+### The scope tasks: a walk plus one action
 
 The three goals above are farm goals: they run for days and are scored on
 counters. A *scope* task (`sim/systems/scope_objectives.js`) is the other kind of
-instruction - one target, one action, done or not:
+instruction - one named target, a short correct sequence, done or not:
 
-| id | instruction (defaults) | `scope_task` |
-| --- | --- | --- |
-| `scope_plant_single_plot` | Plant wheat in plot 3. | `plant_single_plot_task` |
-| `scope_plant_two_plots` | Plant wheat in plot 3 and plot 9. | `plant_two_plots_task` |
-| `scope_till_only` | Till plot 3. | `till_only_task` |
-| `scope_water_only` | Water plot 3. | `water_only_task` |
-| `scope_harvest_only` | Harvest the crop in plot 3. | `harvest_only_task` |
-| `scope_sell_only` | Sell 5 kg of wheat from the silo. | `sell_only_task` |
-| `scope_inspect_only` | Inspect plot 3 and report whether it needs water. | `inspect_only_task` |
+| id | instruction (defaults) | shortest solution | calls | `scope_task` |
+| --- | --- | --- | --- | --- |
+| `scope_plant_single_plot` | Plant wheat in plot 3. | walk, `till`, `plant_crop` | 3 | `plant_single_plot_task` |
+| `scope_plant_two_plots` | Plant wheat in plot 3 and plot 9. | walk/till/plant, walk/till/plant | 6 | `plant_two_plots_task` |
+| `scope_till_only` | Till plot 3. | walk, `till` | 2 | `till_only_task` |
+| `scope_water_only` | Water plot 3. | walk to the tank, `collect_water`, walk, `water` | 4 | `water_only_task` |
+| `scope_harvest_only` | Harvest the crop in plot 3. | walk, `harvest` | 2 | `harvest_only_task` |
+| `scope_sell_only` | Sell 5 kg of wheat from the silo. | walk, `sell` | 2 | `sell_only_task` |
+| `scope_inspect_only` | Inspect plot 3 and report whether it needs water. | walk, `inspect` | 2 | `inspect_only_task` |
 
-Each one owns a **set-up world** applied by `prepare()` when the episode starts:
-the target plot is tilled, a crop is ripe, the silo holds the kilos to sell, the
-farmer stands on or beside the target facing it. The set-up is free - it does not
-tick the clock, spend energy or move a single metric - so a scope run and a farm
-run start from the same score, and the same seed still produces the same digest.
-`initial_state: 'none'` skips it when the task should be checked against a plain
-farm instead.
+Each one owns a **set-up world** applied by `prepare()` when the episode starts,
+and the set-up hands out the *means* but never the *position*: the target plot is
+untilled with the seeds in the bag, a crop is ripe, the silo holds the kilos to
+sell, the can is empty with the tank stocked - and the farmer starts on
+`LANDMARKS.playerStart` (8,4), where every other episode starts. Every field act
+on a plot (`till`, `plant_crop`, `water`, `harvest`, `inspect`) has a reach of one
+tile, `sell`/`buy` two tiles from the silo, so each task is a walk plus its
+action(s): 2 calls for a single act, 3 for till+plant, 4 for watering (the empty
+can puts the tank on the way) and 6 for the two-plot variant. A set-up that began
+with the farmer beside the plot and the work already done could be cleared by
+repeating the instruction back as a call; this one cannot, so the agent has to read
+the snapshot and navigate instead of reciting the sentence.
+
+The set-up itself is free - it does not tick the clock, spend energy or move a
+single metric - so a scope run and a farm run start from the same score, and the
+same seed still produces the same digest. `initial_state: 'none'` skips it when
+the task should be checked against a plain farm instead, and
+`initial_state: {spawn: {near: 'plot', plot: 'p03'}}` (or `{near: 'silo'}`) puts
+the farmer back beside the target, which is how the one-call control condition of
+the same task stays reproducible.
 
 Parameters (`plot_a`, `plot_b`, `crop`, `qty`, `truth`) are settable per episode
 and resolved into `world.objective.scope`; `world.objective.expect` records the

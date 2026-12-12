@@ -643,6 +643,12 @@ ACTIONS.inspect = (world, args) => {
   requireBounds(tile);
   const plot = plotAt(world, tile.x, tile.y);
   if (plot) {
+    // Reading a plot is a field act like `till`/`water`/`harvest`: reach 1. The
+    // long-range read is `scan` (radius <= 8), which also counts as having read a
+    // plot - so a task that asks about one plot cannot be answered from the far
+    // side of the map, and fog of war on `hard` stays meaningful. Non-plot tiles
+    // stay readable from anywhere: that is map knowledge, not a field act.
+    requireReach(world, tile, 1);
     markInspected(world, plot, 'inspect');
     return ok('inspect', `Plot ${plot.id}: ${plot.crop ? plot.crop.type : 'empty'}.`, {
       plot: describePlot(world, plot),

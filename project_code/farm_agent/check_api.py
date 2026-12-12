@@ -54,11 +54,14 @@ def plot_view(steps, tile):
     """Snapshot entry for `tile`, refreshed with `inspect` when fog hides it.
 
     The `hard` preset has fog of war: plots farther than 10 tiles from the
-    farmer come back as `known: false`, while `inspect` always answers.
+    farmer come back as `known: false`. `inspect` always answers, but it is a
+    field act with a reach of one tile, so a hidden plot costs a walk before it
+    can be read.
     """
     plot = find_plot(tile)
     if plot and plot.get("known", True):
         return plot
+    run_check_step(steps, "move_to", move_to, tile=tile)
     reply = run_check_step(steps, "inspect", inspect, tile=tile)
     return (reply.get("data") or {}).get("plot") or plot
 

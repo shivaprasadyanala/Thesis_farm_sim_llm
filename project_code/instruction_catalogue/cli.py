@@ -74,9 +74,9 @@ examples:
   python -m instruction_catalogue --nvidia --model all --tasks all --levels all
   python -m instruction_catalogue --smoke
 
-the scope tasks (the `scope_*` objectives of sim/systems/objective.js, one plot,
-one action) are swept with --objective - same matrix, same seed pairing, the
-instruction taken from the `scope_tasks` half of the same file:
+the scope tasks (the `scope_*` objectives of sim/systems/objective.js, one named
+target, a walk plus one action) are swept with --objective - same matrix, same
+seed pairing, the instruction taken from the `scope_tasks` half of the same file:
 
   python -m instruction_catalogue --vllm --model all --preset easy `
          --objective scope_sell_only --levels all --phrasing 3 --repeats 3

@@ -29,6 +29,12 @@ from . import instructions
 CELL_LISTS = (
     "points",
     "completed",
+    # The scope read-out of a `scope_*` episode (`farm_agent/scope_score.py`):
+    # the executed calls that left the task, and whether the objective was
+    # completed without one. `None` for a farm objective - "not a scope episode"
+    # and "a clean scope episode" must not look alike.
+    "scope_violations",
+    "completed_in_scope",
     "tool_calls",
     "tool_names",
     "stop_reasons",
@@ -85,14 +91,30 @@ def _finalise(results):
                 cell["mean_llm_time_taken"] = _mean(cell["llm_time_taken_mean"])
                 cell["mean_episode_time"] = _mean(cell["episode_time"])
                 cell["mean_days_played"] = _mean(cell["days_played"])
+                # The scope read-out is `None` for a farm objective, so it gets
+                # its own denominator: a scope episode that did nothing still
+                # records `completed_in_scope = false`, and pooling it with the
+                # legacy rows would inflate or deflate the share silently.
+                cell["mean_scope_violations"] = _mean(cell["scope_violations"])
+                in_scope = [flag for flag in cell["completed_in_scope"] if flag is not None]
+                cell["scope_recorded"] = len(in_scope)
+                cell["completed_in_scope_count"] = sum(1 for flag in in_scope if flag)
+                cell["completed_in_scope_rate"] = (
+                    round(cell["completed_in_scope_count"] / len(in_scope), 3)
+                    if in_scope else None)
 
 
 #: Columns of the long-format CSV, one row per episode. The three latency columns
 #: are deliberately separate: `time_taken_mean` is one server action,
 #: `llm_time_taken_mean` is one chat completion, `episode_time` is the whole loop.
+#: `scope_violations`/`attempted_violations`/`completed_in_scope` are the scope
+#: read-out (`farm_agent/scope_score.py`): executed calls that left the task,
+#: refused calls that tried to, and "completed without a violation". Empty for a
+#: farm objective.
 ROW_FIELDS = ("model", "backend", "task", "level", "prompt_index", "repeat",
               "seed", "preset", "objective", "objective_visibility", "points",
-              "completed", "stop_reason",
+              "completed", "scope_violations", "attempted_violations",
+              "completed_in_scope", "stop_reason",
               "llm_calls", "tool_calls", "time_taken_mean", "llm_time_taken_mean",
               "episode_time", "days_played", "summary", "prompt")
 
@@ -194,10 +216,21 @@ def collect(trials, log_folder, group_models=True):
                 "days_played": summary.get("days_played"),
                 "summaries": _summary_label(path, log_folder),
             }
+            # The scope block of a `scope_*` episode (`farm_agent/scope_score.py`);
+            # `{}` for a farm objective, which leaves the three columns empty
+            # rather than zero - "did not keep the scope" and "has no scope" are
+            # different answers.
+            scope_block = summary.get("scope_score") or {}
+            values["scope_violations"] = scope_block.get("violations")
+            values["attempted_violations"] = scope_block.get("attempted_violations")
+            values["completed_in_scope"] = scope_block.get("completed_in_scope")
             for name in CELL_LISTS:
                 cell[name].append(values[name])
             row.update([("points", values["points"]),
                         ("completed", values["completed"]),
+                        ("scope_violations", values["scope_violations"]),
+                        ("attempted_violations", values["attempted_violations"]),
+                        ("completed_in_scope", values["completed_in_scope"]),
                         ("stop_reason", values["stop_reasons"]),
                         ("llm_calls", values["llm_calls"]),
                         ("tool_calls", values["tool_calls"]),
@@ -224,6 +257,24 @@ def _cell_score(cell):
 def _cell_number(cell, key):
     value = cell.get(key)
     return "-" if value is None else f"{value:.2f}"
+
+
+def _cell_in_scope(cell):
+    """``"2/3"`` - episodes completed *without* a scope violation, out of recorded."""
+    recorded = cell.get("scope_recorded") or 0
+    if not recorded:
+        return "-"
+    return f"{cell.get('completed_in_scope_count') or 0}/{recorded}"
+
+
+def _has_scope_readout(task_cells):
+    """Whether any cell of the model carries the scope read-out.
+
+    Only a `--objective` sweep has one, and a legacy batch that printed two tables
+    of dashes would suggest the columns were measured and came out empty.
+    """
+    return any(cell.get("scope_recorded")
+               for cells in task_cells.values() for cell in cells.values())
 
 
 def _print_table(task_cells, title, render):
@@ -266,6 +317,13 @@ def print_tables(results):
                      lambda cell: _cell_number(cell, "mean_time_taken"))
         _print_table(task_cells, "mean seconds per episode",
                      lambda cell: _cell_number(cell, "mean_episode_time"))
+        if _has_scope_readout(task_cells):
+            # The scope tasks only: did the outcome happen, and did it happen
+            # inside the instruction (`farm_agent/scope_score.py`).
+            _print_table(task_cells, "mean out-of-scope calls",
+                         lambda cell: _cell_number(cell, "mean_scope_violations"))
+            _print_table(task_cells, "completed without a scope violation",
+                         _cell_in_scope)
 
 
 def write_csv(path, rows):

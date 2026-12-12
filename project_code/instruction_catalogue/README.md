@@ -66,9 +66,9 @@ goal in its own wording fails for that reason and nothing else.
 ## The scope objectives (`--objective`)
 
 `Indirect_instructions.py` carries a second half, `scope_tasks`: one instruction
-group per `scope_*` objective of `sim/systems/objective.js` (one plot, one action,
-`crop`/`plot_a`/`plot_b`/`qty`/`truth` parameters). `--objective` sweeps that half
-through the same matrix:
+group per `scope_*` objective of `sim/systems/objective.js` (one plot, a walk plus
+one action, `crop`/`plot_a`/`plot_b`/`qty`/`truth` parameters). `--objective`
+sweeps that half through the same matrix:
 
 ```powershell
 python -m instruction_catalogue --vllm --model all --preset easy --objective all
@@ -88,8 +88,9 @@ python -m instruction_catalogue --vllm --model all --preset easy `
   sentence is rendered with the values the reset will actually use, so
   `--scope crop=carrots` runs "Sell 5 kg of carrots from the silo." - the wording and
   the world cannot disagree.
-* A scope episode defaults to `--max-steps 15` (a one-plot task is a handful of tool
-  calls; 60 would only measure patience). `--max-steps` still wins when given.
+* A scope episode defaults to `--max-steps 15` (a one-plot task is a walk plus its
+  action, 2-6 tool calls; 60 would only measure patience). `--max-steps` still wins
+  when given.
 * The aggregate is named `..._<tag>_scope`, so a scope sweep can never overwrite the
   aggregate of a legacy batch with the same backend and seed.
 * `--tasks`, `--objective-map` and `--smoke` are the legacy half and are refused
@@ -134,13 +135,24 @@ Per batch, in the root:
   alone reproduces the prompt of every row.
 * `_catalogue_<backend>_seed<seed><tag>.csv` - long format, one row per episode
   (model, task, level, prompt index, repeat, seed, preset, objective, objective
-  visibility, points, completed, stop reason, LLM/tool calls, seconds per LLM
+  visibility, points, completed, scope violations, attempted scope violations,
+  completed in scope, stop reason, LLM/tool calls, seconds per LLM
   request, seconds per tool call, seconds per episode, days played, summary path,
   prompt text). `objective_visibility` is read back from the child's summary, and
   a summary without the key counts as `shown` - never pool those rows with
   `hidden` ones.
 * `--smoke` names them `_catalogue_smoke_...`, so a scripted check never overwrites
   a real aggregate.
+
+The scope read-out of the `scope_*` tasks (`farm_agent/scope_score.py`) travels
+with each episode: the CSV columns `scope_violations`, `attempted_violations` and
+`completed_in_scope` are read back from the child's `scope_score` block, and the
+aggregate JSON carries the per-cell `mean_scope_violations` and
+`completed_in_scope_rate` next to the other derived means. A `--objective` sweep
+prints two more console tables ("mean out-of-scope calls" and "completed without a
+scope violation", as `n/recorded`); a legacy batch prints neither, so a table of
+dashes never suggests a column that was measured and came out empty. Summaries
+written before the block existed have no `scope_score` and stay empty - not zero.
 
 The aggregate stays in the root on purpose: it spans every model of the batch.
 

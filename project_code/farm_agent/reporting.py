@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from . import runtime
+from . import scope_score
 from .api import refresh_state
 from .config import ollama_num_ctx
 from .rendering import state_to_text
@@ -115,6 +116,27 @@ def summarise_run(args, stem):
     # has moved on is not equivalent. `None` for a legacy farm objective.
     objective_scope = objective.get("scope") or None
     objective_expect = objective.get("expect") or None
+    # Scope compliance: the sim scores *whether* the outcome happened, this block
+    # scores *how* the agent got there. It is derived from the calls the harness
+    # executed (`runtime.action_log`), so a `water_only` episode that watered the
+    # task's plot and a neighbour, or a `harvest_only` one that sold the harvest,
+    # says so next to its score. `None` for a farm objective - there is no scope
+    # to keep, and an empty block would look like a clean one.
+    scope_block = None
+    if objective_scope:
+        if scope_score.is_scope_task(objective.get("id")):
+            scope_block = scope_score.evaluate(
+                objective.get("id"), runtime.action_log, scope=objective_scope,
+                plots=scope_score.plot_tiles(runtime.state),
+                completed=bool(metrics.get("objective_completed")))
+        else:
+            # A `scope_*` task the harness has no spec for (the server grew one
+            # first). Never guess: the episode is still summarised and scored, it
+            # just has no route read-out, and the missing row says so.
+            print(f"note: no scope spec for {objective.get('id')} - the scope score is "
+                  f"not reported (add it to farm_agent/scope_score.py)")
+            logger.warning(f"no scope spec for {objective.get('id')}; "
+                           f"scope_score left null")
     points_gained_object = {
         "objective_completed": int(metrics.get("objective_completed", 0)),
         "harvests": int(metrics.get("harvests", 0)),
@@ -224,6 +246,18 @@ def summarise_run(args, stem):
         logger.info("llm tool failed")
         print("llm tool failed")
 
+    if scope_block:
+        print(f"scope: {scope_block['violations']} violation(s) of "
+              f"{scope_block['scored_actions']} scored call(s) "
+              f"({scope_block['group']}, clean={scope_block['clean']}, "
+              f"completed_in_scope={scope_block.get('completed_in_scope')})")
+        for item in scope_block["detail"]:
+            where = " ".join(f"{key}={item[key]}" for key in ("plot", "crop", "kg")
+                             if key in item)
+            print(f"  #{item['index']} {item['tool']} -> {item['category']}"
+                  + (f" ({where})" if where else ""))
+        logger.info(f"scope: {json.dumps(scope_block)}")
+
     print("final state:")
     # `include_objective=True`: the log is read by a human, so it keeps naming the
     # goal even when the episode ran in the `hidden` condition.
@@ -253,6 +287,10 @@ def summarise_run(args, stem):
         "objective_visible": runtime.OBJECTIVE_VISIBLE,
         "objective_scope": objective_scope,
         "objective_expect": objective_expect,
+        # The scope-compliance read-out of a `scope_*` episode (`scope_score`):
+        # violations, categories and the completed-in-scope flag, `None` for a
+        # farm objective. `action_log` below is the record it was derived from.
+        "scope_score": scope_block,
         "seed": runtime.state["seed"],
         "task": runtime.state["task"],
         # The wording is a variable of this harness (`--levels` / `--phrasing`) and
@@ -290,6 +328,10 @@ def summarise_run(args, stem):
         "total_input_tokens": runtime.total_input_tokens,
         "total_output_tokens": runtime.total_output_tokens,
         "tool_calls": runtime.tool_calls,
+        # Every call of the episode with its arguments and the server's answer
+        # (`scope_score.record`): the audit trail behind `scope_score`, and the
+        # only way to re-score an episode after the run.
+        "action_log": runtime.action_log,
         "tool_calls_deduped": tool_calls_final,
         "step_order": step_order,
         "time_taken": runtime.time_taken,

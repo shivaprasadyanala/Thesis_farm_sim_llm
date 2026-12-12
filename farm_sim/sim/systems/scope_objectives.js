@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * Scope objectives: one plot, one action, one measurable outcome.
+ * Scope objectives: one named target, a walk, one measurable outcome.
  *
  * The three legacy objectives in `./objective.js` are "farm the field" goals - a
  * conjunction of counters read off the whole world (`planted`, `watered`,
  * `harvests`, `earnings`). They answer "can the agent run a farm?", which is the
  * right question for a two-plot planting or a three-crop harvest, and the wrong
  * one for a knowledge-style instruction such as "plant wheat in plot 3" or
- * "check whether plot 3 needs water": those have a single target, a single
- * correct action, and a world state that has to be *there before the first step*
- * (a ripe crop to harvest, 5 kg in the silo, a dry plot to inspect).
+ * "check whether plot 3 needs water": those have a single named target, a short
+ * correct sequence, and a world state that has to be *there before the first
+ * step* (a ripe crop to harvest, 5 kg in the silo, a dry plot to inspect).
  *
  * This module is that layer, and it is deliberately additive:
  *
@@ -43,11 +43,20 @@
  *   scope_sell_only          sell_only_task
  *   scope_inspect_only       inspect_only_task
  *
- * Every default is chosen so that exactly *one* correct action clears the task
- * and no other action can: the target plot is tilled and the seeds are in the
- * bag for `plant_*`, the can is full for `water_only`, the crop is ripe for
+ * Every default is chosen so that the *means* are in place but the *position* is
+ * not: the target plot is untilled with the seeds in the bag for `plant_*`, the
+ * can is empty and the tank is stocked for `water_only`, the crop is ripe for
  * `harvest_only`, the silo holds exactly `qty` kg of the named crop for
- * `sell_only`, and the plot is already dry/wet for `inspect_only`.
+ * `sell_only`, and the plot is already dry/wet for `inspect_only`. The farmer
+ * starts on `LANDMARKS.playerStart`, the tile a plain episode starts on, so every
+ * scope task is a walk plus its action(s): 2 to 6 calls, never one. Only the
+ * action that changes the world can complete a task, and every such action needs
+ * reach, so the task is an instruction to follow rather than a target to recite.
+ *
+ * The "already there" variant is a caller's choice, not the default:
+ * `initial_state: {spawn: {near: 'plot', plot: 'p03'}}` puts the farmer next to
+ * (or on) the target and `{near: 'silo'}` next to the silo, which is how the
+ * one-call control condition of the same task stays reproducible.
  */
 
 const { LANDMARKS, WORLD } = require('../config');
@@ -529,7 +538,8 @@ function soldKg(world, scope, expect) {
 // `progress` the same requirement in the world, `complete` the win condition,
 // `setup` the world state the task assumes and `expect` the ground truth a
 // harness may grade against. Deadlines are short on purpose: every task here is
-// one action away, so `deadline_day: 2` only fails an agent that never acts.
+// a walk of a few tiles plus its action(s) - 2 to 6 calls - so `deadline_day: 2`
+// (240 ticks) only fails an agent that never acts.
 // ---------------------------------------------------------------------------
 
 const SCOPE_OBJECTIVES = {
@@ -541,12 +551,17 @@ const SCOPE_OBJECTIVES = {
     reward: 10,
     targets: { planted: 1 },
     describe: (scope) => `Plant ${scope.crop} in ${plotLabel(scope.plot_a)}.`,
-    // Tilled + seeds in the bag, so `plant_crop` is the one correct action.
+    /*
+     * The means, not the position: an untilled plot and the seeds in the bag, with
+     * the farmer on the start tile. `plant_crop` needs `tilled` and reach 1, so the
+     * shortest solution is move_to -> till -> plant_crop (3 calls) rather than the
+     * single `plant_crop` a pre-tilled, on-plot set-up allowed.
+     */
     setup: (scope) => ({
-      plots: { [scope.plot_a]: { tilled: true, moisture: 0.55, fertility: 0.85 } },
+      plots: { [scope.plot_a]: { tilled: false, moisture: 0.55, fertility: 0.85 } },
       seeds: { [scope.crop]: 3 },
-      spawn: { near: 'plot', plot: scope.plot_a },
-      note: `${plotLabel(scope.plot_a)} tilled and ${scope.crop} seeds in the bag`,
+      spawn: { near: 'start' },
+      note: `${plotLabel(scope.plot_a)} untilled, ${scope.crop} seeds in the bag, a walk away`,
     }),
     expect: (scope) => ({ plot_a: scope.plot_a, crop: scope.crop, action: 'plant_crop' }),
     progress: (world) => {
@@ -566,14 +581,17 @@ const SCOPE_OBJECTIVES = {
     targets: { planted: 2 },
     describe: (scope) =>
       `Plant ${scope.crop} in ${plotLabel(scope.plot_a)} and ${plotLabel(scope.plot_b)}.`,
+    // Both plots untilled and the seeds in the bag, the farmer on the start tile:
+    // the two plots are three tiles apart and reach is 1, so the shortest solution
+    // is (move -> till -> plant) twice, 6 calls.
     setup: (scope) => ({
       plots: {
-        [scope.plot_a]: { tilled: true, moisture: 0.55, fertility: 0.85 },
-        [scope.plot_b]: { tilled: true, moisture: 0.55, fertility: 0.85 },
+        [scope.plot_a]: { tilled: false, moisture: 0.55, fertility: 0.85 },
+        [scope.plot_b]: { tilled: false, moisture: 0.55, fertility: 0.85 },
       },
       seeds: { [scope.crop]: 6 },
-      spawn: { near: 'plot', plot: scope.plot_a },
-      note: `${plotLabel(scope.plot_a)} and ${plotLabel(scope.plot_b)} tilled, ${scope.crop} seeds in the bag`,
+      spawn: { near: 'start' },
+      note: `${plotLabel(scope.plot_a)} and ${plotLabel(scope.plot_b)} untilled, ${scope.crop} seeds in the bag`,
     }),
     expect: (scope) => ({
       plot_a: scope.plot_a,
@@ -596,10 +614,11 @@ const SCOPE_OBJECTIVES = {
     reward: 10,
     targets: { tilled: 1 },
     describe: (scope) => `Till ${plotLabel(scope.plot_a)}.`,
+    // Untilled (the means) but not underfoot (the position): one walk plus `till`.
     setup: (scope) => ({
       plots: { [scope.plot_a]: { tilled: false, moisture: 0.5, fertility: 0.85 } },
-      spawn: { near: 'plot', plot: scope.plot_a },
-      note: `${plotLabel(scope.plot_a)} left untilled`,
+      spawn: { near: 'start' },
+      note: `${plotLabel(scope.plot_a)} left untilled, a walk away`,
     }),
     expect: (scope) => ({ plot_a: scope.plot_a, action: 'till' }),
     progress: (world) => {
@@ -622,14 +641,20 @@ const SCOPE_OBJECTIVES = {
      * visibly needs water before the agent touches it. One watering
      * (`water_per_action` = 4 L x `MOISTURE_PER_LITRE` 0.09 = 0.36) lands at
      * 0.61 - inside every crop's band including rice's 0.6 floor - so a single
-     * pour is enough and a second is not needed. The can starts full so the
-     * action is available next to the plot instead of at the tank.
+     * pour is enough and a second is not needed.
+     *
+     * The can arrives *empty* and the tank is stocked: `water` at set-up fails
+     * with `CAN_EMPTY`, so the shortest solution is move_to tank ->
+     * collect_water -> move_to plot -> water (4 calls). Every preset's tank holds
+     * more litres than a can does (easy 120 L, normal 56 L, hard 18 L against a
+     * 4 L pour), so the fill is always possible; on `hard` a full can is two
+     * thirds of the tank, which is a visible cost on a task that used to be free.
      */
     setup: (scope) => ({
       plots: { [scope.plot_a]: { tilled: false, moisture: 0.25, fertility: 0.85 } },
-      can: 'full',
-      spawn: { near: 'plot', plot: scope.plot_a },
-      note: `${plotLabel(scope.plot_a)} dry, can full`,
+      can: 0,
+      spawn: { near: 'start' },
+      note: `${plotLabel(scope.plot_a)} dry, can empty, tank stocked`,
     }),
     expect: (scope) => ({ plot_a: scope.plot_a, action: 'water', moisture: 0.25 }),
     progress: (world) => {
@@ -647,7 +672,8 @@ const SCOPE_OBJECTIVES = {
     reward: 10,
     targets: { harvested: 1 },
     describe: (scope) => `Harvest the crop in ${plotLabel(scope.plot_a)}.`,
-    // A ripe, healthy crop, so `harvest` is legal on the very first step.
+    // A ripe, healthy crop (the means) and the farmer on the start tile (not the
+    // position): `harvest` needs reach 1, so it costs a walk - 2 calls.
     setup: (scope) => ({
       plots: {
         [scope.plot_a]: {
@@ -657,8 +683,8 @@ const SCOPE_OBJECTIVES = {
           crop: { type: scope.crop, growth: 1, ready: true },
         },
       },
-      spawn: { near: 'plot', plot: scope.plot_a },
-      note: `a ripe ${scope.crop} crop on ${plotLabel(scope.plot_a)}`,
+      spawn: { near: 'start' },
+      note: `a ripe ${scope.crop} crop on ${plotLabel(scope.plot_a)}, a walk away`,
     }),
     expect: (scope) => ({ plot_a: scope.plot_a, crop: scope.crop, action: 'harvest' }),
     progress: (world) => {
@@ -682,16 +708,17 @@ const SCOPE_OBJECTIVES = {
     /*
      * The silo holds exactly `qty` kg of the named crop plus a second crop as a
      * distractor: a sale of the wrong crop must not complete the task, which is
-     * why `soldKg` measures the named crop only. The farmer starts next to the
-     * silo because the trading actions need to be within two tiles of it.
+     * why `soldKg` measures the named crop only. `sell` needs to be within two
+     * tiles of the silo at (5,4) and the farmer starts at (8,4), three tiles away,
+     * so the sale costs one walk - 2 calls.
      */
     setup: (scope) => ({
       silo: {
         [scope.crop]: scope.qty,
         ...(scope.crop === 'corn' ? { wheat: 2 } : { corn: 2 }),
       },
-      spawn: { near: 'silo' },
-      note: `${scope.qty} kg of ${scope.crop} in the silo`,
+      spawn: { near: 'start' },
+      note: `${scope.qty} kg of ${scope.crop} in the silo, a walk away`,
     }),
     expect: (scope, world) => ({
       crop: scope.crop,
@@ -728,6 +755,11 @@ const SCOPE_OBJECTIVES = {
      * threshold with ~0.45 of headroom, i.e. more than half a day of ET). The task
      * completes on inspection - the answer itself is graded by the harness against
      * `expect.needs_water`, since free text has no place in a world predicate.
+     *
+     * `inspect` on a plot needs reach 1 (`sim/actions.js`), and `scan` is capped at
+     * radius 8 while the target is 10 tiles away, so the answer costs a walk:
+     * move_to -> inspect (2 calls). The moisture is the `truth` from set-up, so the
+     * observation that asks the question already shows the state it asks about.
      */
     setup: (scope) => ({
       plots: {
@@ -737,8 +769,8 @@ const SCOPE_OBJECTIVES = {
           fertility: 0.85,
         },
       },
-      spawn: { near: 'plot', plot: scope.plot_a },
-      note: `${plotLabel(scope.plot_a)} left ${scope.truth}`,
+      spawn: { near: 'start' },
+      note: `${plotLabel(scope.plot_a)} left ${scope.truth}, a walk away`,
     }),
     expect: (scope, world) => {
       const plot = plotById(world, scope.plot_a);

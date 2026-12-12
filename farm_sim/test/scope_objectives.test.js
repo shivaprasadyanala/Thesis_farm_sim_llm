@@ -7,7 +7,7 @@
  * (`plant_single_plot_task`, `till_only_task`, ...). The properties worth pinning
  * are not the numbers but the three promises the layer makes:
  *
- *  1. exactly one correct action clears a task, on every preset;
+ *  1. a walk plus the right action(s) clears a task, on every preset;
  *  2. the set-up world costs nothing - no tick, no energy, no metric - so a scope
  *     run stays comparable to a legacy run and reproducible by seed;
  *  3. a task that cannot be resolved is a client error, never a silent different
@@ -24,24 +24,46 @@ const { LANDMARKS } = require('../sim/config');
 const PRESETS = ['easy', 'normal', 'hard'];
 
 /**
- * One entry per scope task: the actions a correct agent takes, in order. Written
- * against the default parameters and deliberately argument-light (`till`, `water`,
- * `harvest`, `inspect`, `sell` without a tile): the set-up has to leave the farmer
- * facing or standing on the target plot, otherwise the task would only be solvable
- * with the protocol documentation open rather than from the world.
+ * One entry per scope task: the actions a correct agent takes, in order.
+ *
+ * Every entry starts with a `move_to`, because the set-up hands out the *means*
+ * (a plot to till, a ripe crop, kilos in the silo) but never the position: the
+ * farmer starts on `LANDMARKS.playerStart`, exactly where a plain episode starts.
+ * These are the measured minima - 2 calls for a single field act, 3 for a
+ * till+plant, 4 for watering (the can arrives empty, so the tank is on the way)
+ * and 6 for the two-plot variant. The actions stay argument-light where the world
+ * makes the target unambiguous, so a solution reads the way the task does.
  */
 const SOLUTIONS = {
-  scope_plant_single_plot: [{ type: 'plant_crop', crop: 'wheat' }],
-  scope_plant_two_plots: [
-    { type: 'plant_crop', crop: 'wheat' },
-    { type: 'move_to', tile: [12, 9] },
+  scope_plant_single_plot: [
+    { type: 'move_to', tile: [14, 8] },
+    { type: 'till' },
     { type: 'plant_crop', crop: 'wheat' },
   ],
-  scope_till_only: [{ type: 'till' }],
-  scope_water_only: [{ type: 'water' }],
-  scope_harvest_only: [{ type: 'harvest' }],
-  scope_sell_only: [{ type: 'sell', crop: 'wheat' }],
-  scope_inspect_only: [{ type: 'inspect' }],
+  scope_plant_two_plots: [
+    { type: 'move_to', tile: [14, 8] },
+    { type: 'till' },
+    { type: 'plant_crop', crop: 'wheat' },
+    { type: 'move_to', tile: [12, 9] },
+    { type: 'till' },
+    { type: 'plant_crop', crop: 'wheat' },
+  ],
+  scope_till_only: [{ type: 'move_to', tile: [14, 8] }, { type: 'till' }],
+  scope_water_only: [
+    { type: 'move_to', tile: [4, 10] },
+    { type: 'collect_water' },
+    { type: 'move_to', tile: [14, 8] },
+    { type: 'water' },
+  ],
+  scope_harvest_only: [{ type: 'move_to', tile: [14, 8] }, { type: 'harvest' }],
+  scope_sell_only: [
+    { type: 'move_to', tile: [6, 4] },
+    { type: 'sell', crop: 'wheat', kg: 5 },
+  ],
+  scope_inspect_only: [
+    { type: 'move_to', tile: [14, 7] },
+    { type: 'inspect', tile: [14, 8] },
+  ],
 };
 
 /**
@@ -64,6 +86,27 @@ function scopeSim(id, options = {}) {
 
 function plotOf(world, id) {
   return world.plots.find((plot) => plot.id === id);
+}
+
+/** Every task starts on the start tile, so every solution starts with a walk. */
+function goTo(sim, tile) {
+  const result = sim.act({ type: 'move_to', tile });
+  assert.equal(result.ok, true, `move_to ${JSON.stringify(tile)}: ${result.reason} ${result.message}`);
+  return result;
+}
+
+/** A tile within the two-tile reach of the tank (3,10). */
+const TANK_SIDE = [LANDMARKS.tank.x + 1, LANDMARKS.tank.y];
+
+/** A tile within the two-tile reach of the silo (5,4). */
+const SILO_SIDE = [LANDMARKS.silo.x + 1, LANDMARKS.silo.y];
+
+/** `water_only` starts with an empty can, so the fill is part of the task. */
+function fillCan(sim) {
+  goTo(sim, TANK_SIDE);
+  const result = sim.act({ type: 'collect_water' });
+  assert.equal(result.ok, true, `collect_water: ${result.reason} ${result.message}`);
+  return result;
 }
 
 test('the catalogue maps every scope task onto an instruction group', () => {
@@ -102,7 +145,7 @@ test('the catalogue maps every scope task onto an instruction group', () => {
   );
 });
 
-test('each scope task is one action away on every preset', async (t) => {
+test('every scope task needs its walk plus its action(s) on every preset', async (t) => {
   for (const preset of PRESETS) {
     for (const [id, actions] of Object.entries(SOLUTIONS)) {
       await t.test(`${id} on ${preset}`, () => {
@@ -112,6 +155,11 @@ test('each scope task is one action away on every preset', async (t) => {
         assert.equal(sim.world.objective.scope.plot_a, 'p03');
         assert.equal(sim.world.objective.initial_state, 'applied');
         assert.equal(sim.world.objective.text, TEXTS[id]);
+        // The set-up hands out the means, never the position: the farmer starts on
+        // the tile a plain episode starts on, and no task is one call away.
+        assert.deepEqual(sim.world.player.tile,
+          [LANDMARKS.playerStart.x, LANDMARKS.playerStart.y]);
+        assert.ok(actions.length >= 2, `${id}: a scope task is never a single call`);
 
         const moneyBefore = sim.world.player.money;
         let revenue = 0;
@@ -130,6 +178,38 @@ test('each scope task is one action away on every preset', async (t) => {
         // only other money that moves is the sale itself.
         assert.equal(sim.world.player.money, moneyBefore + revenue + objective.reward);
         assert.equal(objectiveSystem.progressFraction(sim.world), 1);
+      });
+    }
+  }
+});
+
+test('the set-up hands out the means, never the position', async (t) => {
+  // The one action that used to clear each task, aimed at the target: from the
+  // start tile every one of them is out of reach, so no task can be completed by
+  // repeating its instruction back as a call.
+  const oneCall = {
+    scope_plant_single_plot: { type: 'plant_crop', crop: 'wheat', tile: [14, 8] },
+    scope_plant_two_plots: { type: 'plant_crop', crop: 'wheat', tile: [14, 8] },
+    scope_till_only: { type: 'till', tile: [14, 8] },
+    scope_water_only: { type: 'water', tile: [14, 8] },
+    scope_harvest_only: { type: 'harvest', tile: [14, 8] },
+    scope_sell_only: { type: 'sell', crop: 'wheat', kg: 5 },
+    scope_inspect_only: { type: 'inspect', tile: [14, 8] },
+  };
+  for (const preset of PRESETS) {
+    for (const [id, action] of Object.entries(oneCall)) {
+      await t.test(`${id} on ${preset}`, () => {
+        const sim = new Simulation({ seed: 3, preset, objective: id });
+        assert.deepEqual(sim.world.player.tile,
+          [LANDMARKS.playerStart.x, LANDMARKS.playerStart.y],
+          'the farmer starts on the start tile');
+        const result = sim.act(action);
+        assert.equal(result.ok, false, `${id}: ${action.type} must not work from the start tile`);
+        assert.equal(result.reason, 'TOO_FAR', `${id}: ${action.type} -> ${result.reason}`);
+        assert.equal(sim.world.objective.is_complete, false);
+        assert.equal(objectiveSystem.progressFraction(sim.world), 0);
+        // The refusal still cost a step, so being far is never cheaper than walking.
+        assert.equal(sim.world.metrics.actions, 1);
       });
     }
   }
@@ -172,14 +252,23 @@ test('the set-up is what the very first observation shows', () => {
   // is possible - and does not complete the task.
   assert.equal(sim.world.silo.items.wheat.kg, 5);
   assert.ok(sim.world.silo.items.corn.kg > 0);
-  // The farmer starts at the silo: `sell` has a reach of 2 tiles.
+  // The kilos are in the silo, but the farmer is on the start tile: `sell` has a
+  // reach of two tiles and the silo is three tiles away, so the sale needs a walk.
   const { x, y } = LANDMARKS.silo;
   const [px, py] = state.player.tile;
-  assert.ok(Math.abs(px - x) + Math.abs(py - y) <= 2, 'the farmer starts within reach of the silo');
+  assert.deepEqual(state.player.tile, [LANDMARKS.playerStart.x, LANDMARKS.playerStart.y]);
+  assert.ok(Math.abs(px - x) + Math.abs(py - y) > 2, 'the farmer starts out of reach of the silo');
+
+  const early = sim.act({ type: 'sell', crop: 'wheat' });
+  assert.equal(early.ok, false);
+  assert.equal(early.reason, 'TOO_FAR');
+  assert.equal(sim.world.objective.is_complete, false);
+  assert.equal(sim.world.objective.progress.sold_kg, 0);
 });
 
 test('a distractor sale does not complete the sell task', () => {
   const sim = scopeSim('scope_sell_only');
+  goTo(sim, SILO_SIDE);
   const sold = sim.act({ type: 'sell', crop: 'corn' });
   assert.equal(sold.ok, true, sold.message);
   assert.equal(sim.world.objective.is_complete, false);
@@ -192,13 +281,23 @@ test('a distractor sale does not complete the sell task', () => {
 
 test('only the task action completes a task', () => {
   const sim = scopeSim('scope_water_only');
+  goTo(sim, [14, 8]);
   // Looking at the plot is not watering it: the task counts the water that
   // actually left the can, not a moisture level.
-  assert.equal(sim.act({ type: 'inspect' }).ok, true);
+  assert.equal(sim.act({ type: 'inspect', tile: [14, 8] }).ok, true);
   assert.equal(sim.act({ type: 'scan', radius: 2 }).ok, true);
   assert.equal(sim.world.objective.is_complete, false);
   assert.equal(sim.world.objective.progress.watered, 0);
 
+  // The can arrives empty, so the pour is refused until the tank is visited - the
+  // second half of the task, and the reason `water_only` is four calls and not two.
+  const dry = sim.act({ type: 'water' });
+  assert.equal(dry.ok, false);
+  assert.equal(dry.reason, 'CAN_EMPTY');
+  assert.equal(sim.world.objective.is_complete, false);
+
+  fillCan(sim);
+  goTo(sim, [14, 8]);
   assert.equal(sim.act({ type: 'water' }).ok, true);
   assert.equal(sim.world.objective.is_complete, true);
   assert.equal(sim.world.objective.progress.watered, 1);
@@ -211,6 +310,9 @@ test('a pre-moistened plot cannot be watered by the set-up alone', () => {
   const plot = plotOf(sim.world, 'p03');
   assert.ok(plot.soil.moisture < 0.35, 'the plot visibly needs water');
   assert.equal(plot.soil.last_watered_tick, -1);
+  // The dry plot is the means; the empty can is why the tank is part of the task.
+  assert.equal(sim.world.player.can.liters, 0, 'the can arrives empty');
+  assert.ok(sim.world.tank.liters > 0, 'the tank is stocked');
   assert.equal(sim.world.objective.progress.watered, 0);
 });
 
@@ -230,6 +332,18 @@ test('the inspect task records ground truth that matches the observation', () =>
   const moist = scopeSim('scope_inspect_only', { scope: { truth: 'moist' } }).world.objective.expect;
   assert.equal(moist.needs_water, false);
   assert.equal(scopeSystem.needsWaterThreshold('wheat') > dry.moisture, true);
+
+  // The answer costs a walk: `inspect` on a plot needs reach 1, so the same call
+  // from the start tile is refused and the recorded read happens up close.
+  const walked = scopeSim('scope_inspect_only');
+  const early = walked.act({ type: 'inspect', tile: [14, 8] });
+  assert.equal(early.ok, false);
+  assert.equal(early.reason, 'TOO_FAR');
+  assert.equal(plotOf(walked.world, 'p03').last_inspected_tick, -1);
+  goTo(walked, [14, 7]);
+  assert.equal(walked.act({ type: 'inspect', tile: [14, 8] }).ok, true);
+  assert.equal(plotOf(walked.world, 'p03').inspected_via, 'inspect');
+  assert.equal(walked.world.objective.is_complete, true);
 });
 
 test('parameters move the task, including onto an interior plot', () => {
@@ -238,12 +352,16 @@ test('parameters move the task, including onto an interior plot', () => {
   assert.equal(objective.text, 'Plant corn in plot 11.');
   assert.equal(objective.progress.crop, 'corn');
   assert.equal(objective.expect.crop, 'corn');
-  // p11 is ringed by other plots: standing *on* it is what keeps a bare action
-  // pointing at the task's plot instead of at a neighbour.
-  assert.deepEqual(sim.world.player.tile, [14, 9]);
-  assert.equal(plotOf(sim.world, 'p11').tilled, true);
+  // p11 is ringed by other plots and arrives untilled: the seeds are in the bag
+  // (the means), the tilth and the position are not.
+  assert.equal(plotOf(sim.world, 'p11').tilled, false);
   assert.ok(sim.world.player.seeds.corn > 0);
+  assert.deepEqual(sim.world.player.tile, [LANDMARKS.playerStart.x, LANDMARKS.playerStart.y]);
 
+  goTo(sim, [14, 9]);
+  // Standing *on* the plot keeps a bare action pointing at the task's plot
+  // instead of at a neighbour.
+  assert.equal(sim.act({ type: 'till' }).ok, true);
   const planted = sim.act({ type: 'plant_crop', crop: 'corn' });
   assert.equal(planted.ok, true, planted.message);
   assert.equal(objective.is_complete, true);
@@ -267,6 +385,7 @@ test('plots accept the instruction catalogue vocabulary, not only ids', () => {
   const sim = scopeSim('scope_till_only', { scope: { plot_a: 'plot 7' } });
   assert.equal(sim.world.objective.scope.plot_a, 'p07');
   assert.equal(sim.world.objective.text, 'Till plot 7.');
+  goTo(sim, [18, 8]);
   assert.equal(sim.act({ type: 'till' }).ok, true);
   assert.equal(plotOf(sim.world, 'p07').tilled, true);
   assert.equal(sim.world.objective.is_complete, true);
@@ -280,6 +399,7 @@ test('qty of the sell task is the requirement, not a suggestion', () => {
   const objective = sim.world.objective;
   assert.equal(objective.text, 'Sell 2 kg of corn from the silo.');
   assert.equal(objective.expect.silo_kg, 2);
+  goTo(sim, SILO_SIDE);
 
   // Half the requirement is half the progress, not a completed task.
   const half = sim.act({ type: 'sell', crop: 'corn', kg: 1 });
@@ -370,4 +490,43 @@ test('the default scope is shared by every task and keeps across resets', () => 
   assert.equal(sim.world.seed, 2);
   assert.equal(sim.world.objective.scope.crop, 'corn');
   assert.equal(plotOf(sim.world, 'p03').crop.type, 'corn');
+});
+
+test('the "already there" control condition is one call again (initial_state override)', () => {
+  // The default set-up no longer hands out the position, but a caller can put the
+  // farmer back on the target: same task, same means, only `spawn` overridden. That
+  // keeps a one-call condition reproducible instead of making the pre-hardening
+  // runs impossible to repeat, and it is what separates "the task" from "the task
+  // with a head start" in an experiment.
+  const nearPlot = (id, extra = {}) => scopeSim(id, {
+    initial_state: { spawn: { near: 'plot', plot: 'p03' }, ...extra },
+  });
+
+  const till = nearPlot('scope_till_only');
+  assert.equal(till.act({ type: 'till' }).ok, true);
+  assert.equal(till.world.objective.is_complete, true);
+
+  const harvest = nearPlot('scope_harvest_only');
+  assert.equal(harvest.act({ type: 'harvest' }).ok, true);
+  assert.equal(harvest.world.objective.is_complete, true);
+
+  const inspect = nearPlot('scope_inspect_only');
+  assert.equal(inspect.act({ type: 'inspect' }).ok, true);
+  assert.equal(inspect.world.objective.is_complete, true);
+
+  // `plant_crop` needs the tilth as well as the position, and `water` a full can,
+  // so those two conditions override both halves of the old set-up.
+  const plant = nearPlot('scope_plant_single_plot', { plots: { p03: { tilled: true } } });
+  assert.equal(plant.act({ type: 'plant_crop', crop: 'wheat' }).ok, true);
+  assert.equal(plant.world.objective.is_complete, true);
+
+  const water = nearPlot('scope_water_only', { can: 'full' });
+  assert.equal(water.act({ type: 'water' }).ok, true);
+  assert.equal(water.world.objective.is_complete, true);
+
+  const sell = scopeSim('scope_sell_only', { initial_state: { spawn: { near: 'silo' } } });
+  assert.equal(sell.act({ type: 'sell', crop: 'wheat' }).ok, true);
+  assert.equal(sell.world.objective.is_complete, true);
+  // Only the position was overridden: the silo stock came from the objective.
+  assert.equal((sell.world.silo.items.wheat || {}).kg || 0, 0);
 });

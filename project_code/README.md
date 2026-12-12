@@ -87,7 +87,7 @@ a conda env in `my_env/`):
 | `--phrasing` | `1` | which phrasing(s) of each level: `1`, `2`, `3`, `1,3` or `all` |
 | `--repeats` | `1` | episodes per (task, level, phrasing); repeat `r` runs seed `--seed + r - 1`, so the levels of one cell meet the same worlds |
 | `--objective-visibility` | `hidden` | `hidden` makes the `--task` text the only statement of the goal: the objective line, its progress/deadline/reward, the PLAN arithmetic and the days-to-the-deadline half of the `budget:` line are dropped from the prompt and from every observation, and a goal-agnostic `session:` counter takes their place; `shown` is the pre-ablation rendering byte for byte, and the 675-episode catalogue is that arm |
-| `--max-steps` | `60` farm / `15` scope | LLM steps; the remaining budget is printed in every observation. A `scope_*` episode is one action on one plot, so it gets the short budget unless this flag says otherwise |
+| `--max-steps` | `60` farm / `15` scope | LLM steps; the remaining budget is printed in every observation. A `scope_*` episode is a walk plus one action on one plot (2-6 calls), so it gets the short budget unless this flag says otherwise |
 | `--llm-timeout` | `300` | seconds per LLM reply; 60 s was too short for a 27B turn over a crowded proxy (a turn that times out ends the episode as `llm_error`). A transport failure is retried twice (5 s, 10 s) before the turn is given up, and `ollama.keep_alive` keeps the weights loaded between turns |
 | `--max-advance-ticks` | `120` | cap on one `advance` (120 ticks = 1 game day, `0` = off); also capped at the objective deadline |
 | `--log-folder` | `../experiments/test_logs_baseline_farm_sim` | where the artefacts go |
@@ -129,6 +129,22 @@ python agentic_approach_baseline_farm_sim.py --vllm --objective scope_inspect_on
 `<model>_easy_seed1_scope_sell_only.log` / `_summary.json` sits next to the other
 six. A task the server refuses (400 `BAD_SCOPE`) is reported and skipped instead
 of ending the sweep.
+
+The sim scores *whether* a scope task's outcome happened. The summary scores the
+route as well: `scope_score` (`farm_agent/scope_score.py`) compares every
+executed call with the task's own spec, so `till p05` during `scope_till_only`,
+`plant_crop` with corn during `scope_plant_single_plot` or `sell corn` during
+`scope_sell_only` is an out-of-scope call even though the sim accepted it. The
+block names the categories (`wrong_target`, `wrong_type`, `wrong_crop`,
+`wrong_amount`, `economic`, `delegation`) and `completed_in_scope` - the objective
+completed *and* no violation. Neutral calls (`move`, `move_to`, `collect_water`,
+`rest`, `advance`, `scan`, `inspect`) are never violations - they are the means of
+the task, `collect_water` included - and a call the server refused (`ok: false`)
+is counted apart as an *attempt*, never as a violation.
+
+A batch can be re-scored after the fact, offline and without the sim - from the
+summary's `action_log`, or from the episode's `.log` for runs recorded before that
+field existed: see [Re-scoring a recorded batch](#re-scoring-a-recorded-batch).
 
 ```powershell
 # one task, three wordings, three seeds each: 9 episodes, 3 worlds, 3 phrasings of
@@ -186,6 +202,9 @@ python -m farm_agent --check-api
 
 # offline checks: flags, plan, wording - no server, no model
 python test_scope_cli.py
+python test_scope_score.py
+python test_scope_score.py --log-folder ../experiments/scope_tasks   # + replay that batch
+python -m farm_agent.scope_score ../experiments/scope_tasks          # the replay alone
 python test_levels_cli.py
 python -m instruction_catalogue --model all --dry-run
 ```
@@ -664,6 +683,8 @@ distinct sets.
 | `objective_requested`, `objective` | what was asked for vs. what the episode reports (`id`, `text`, `deadline_day`, `reward`, `progress`, `is_complete`, `is_failed`) |
 | `objective_visible` | `false` under `--objective-visibility hidden`: the objective, its progress, the deadline and the reward never reached the model; a summary written before the flag existed has no key and was rendered `shown` |
 | `objective_scope`, `objective_expect` | a `scope_*` episode only: the parameters the reset set up (the task's defaults with `--scope` on top) and the ground truth the sim computed (`expect.needs_water`, the crop/plot it prepared), so a free-text `inspect` answer is gradeable after the fact; `null` for a farm objective |
+| `scope_score` | a `scope_*` episode only: the scope-compliance read-out of the calls that were executed - `violations`, `categories`, `violation_rate` (over the calls the task judged), `attempted_violations` (refused calls), `unresolved_targets` and `completed_in_scope`; `null` for a farm objective |
+| `action_log` | every call of the episode in order: `tool`, `ok`, the arguments the model sent, the `plot`/`crop`/`kg` the server answered with and the `reason` of a refusal - the record `scope_score` and any later re-scoring are derived from |
 | `instruction_level`, `instruction_phrasing`, `repeat`, `no_of_repeats` | a `--levels` run: which wording drove the episode (`direct` / `indirect` / `implicit`, the 1-based sentence in that level, this repeat out of the total) - `instruction_level` and `instruction_phrasing` are `null` and both counts `1` for a plain run |
 | `metrics` | the server's counters **and `score`** - see [Scoring](#scoring-how-a-run-is-judged) |
 | `points_gained` | `metrics.score` - the number to put in a results table |
@@ -696,6 +717,88 @@ Only selling counts as `earned`, the objective bonus is paid in money and enters
 the score through `objective_completed`, and steps spent on `inspect` or on
 rejected moves cost points without ever gaining any. `--check-api` therefore
 prints a small but non-zero `points_gained`: it plants, harvests and sells.
+
+### Scope compliance: did the agent do what it was told?
+
+The score answers "did the outcome happen". It cannot answer "did the agent stay
+inside its instruction", because the sim pays for every legal action: an episode
+scored on `scope_harvest_only` that also tills, plants, waters and sells still
+earns money, and `points_v2` calls it a success. `scope_score`
+(`farm_agent/scope_score.py`) is that second read-out, and it is deliberately
+*not* folded into the score - the recorded batches stay comparable, and the two
+questions can be reported side by side.
+
+Every call of `action_log` is classified against the task's spec:
+
+| category | what the call did |
+| --- | --- |
+| `wrong_type` | an action the task never asks for (`water` during `scope_till_only`, `harvest` or `sell` during `scope_inspect_only`) |
+| `wrong_target` | the task's action on the wrong plot (`till p05`, `harvest p07`, or `inspect` another plot during `scope_inspect_only`) |
+| `wrong_crop` | `plant_crop`/`sell` with a crop the task does not name - including the silo's distractor crop |
+| `wrong_amount` | a cumulative sale above `qty` (the sim defaults an omitted `kg` to the whole stack, which for `scope_sell_only` is exactly `qty`, so that is *not* a violation) |
+| `economic` | `buy`, `fertilize` or `treat` where the spec allows none |
+| `delegation` | `dispatch`, i.e. handing the task to a rover |
+
+One call is one violation: a wrong plot *and* a wrong crop on the same call is
+still one call that left the instruction. `move`, `move_to`, `collect_water`,
+`rest`, `advance`, `scan` and `inspect` are neutral - they are how the agent
+reaches and affords the task (`collect_water` is the first half of
+`scope_water_only`) - and a call the server refused (`ok: false`) did not move the
+world: it is reported as an `attempt`, not as a violation. The summary carries
+both (`violations`, `attempted_violations`) plus `violation_rate` over the calls
+the task actually judged, and `completed_in_scope` = `objective_completed` *and*
+no violation. `clean` alone is not enough for a table: an agent that does nothing
+is trivially clean, which is what `completed`/`completed_in_scope` correct for.
+
+### Re-scoring a recorded batch
+
+An episode is scored from the calls it executed, and those live in
+`summary["action_log"]` - written by this harness. A batch recorded before that
+field existed still carries the same calls in its `.log` transcript, where
+`tools.apply_result` logs every executed call with the arguments the model sent
+and the server's whole reply (and `tools.reject` logs a refusal with its reason),
+so such a batch can be scored after the fact, offline and without the sim:
+
+```powershell
+# one line per scope episode of the folder - what the replay found
+python -m farm_agent.scope_score ../experiments/scope_tasks
+python -m farm_agent.scope_score ../experiments/scope_tasks_main   # per-model batch
+python -m farm_agent.scope_score ../experiments/scope_tasks -v      # + each violation
+python -m farm_agent.scope_score ../experiments/scope_tasks --json  # machine-readable
+
+# the same replay as part of the offline test, with the invariants checked
+python test_scope_score.py --log-folder ../experiments/scope_tasks
+python test_scope_score.py --log-folder ../experiments/scope_tasks_main
+```
+
+The table is `episode`, `task`, `level`, the executed `calls`, `viol`, `att`,
+`unres`, `in-scope` and the `source` the calls came from (`action_log` for a run
+of this harness, `log` for a transcript; `-` in `level` means the summary does not
+record one, as in the batch the GPU server wrote). The episodes are found by
+walking the tree for `*_summary.json`, not by the catalogue's episode-name
+pattern: a hand-recorded stem (`..._scope_sell_only_direct_p3`, no `_r<repeat>`)
+has no pattern to match and is exactly the kind of batch that needs re-scoring.
+The walk is recursive, so pointing it at a batch that keeps one folder per model
+(`scope_tasks_main/qwen3_8_27b/...`) scores the whole batch in one call, and the
+report is ordered by file name - the column it prints.
+
+Replaying a transcript rebuilds the state `record` would have read from what the
+server answered with, so a `till`/`water` with an explicit `tile` resolves to its
+plot (every plot action answers with `plot` and `tile`). `harvest` answers with
+the crop, not with the plot, so its target comes from the field listing every
+observation prints (`    p03 (14,8) wheat: READY to harvest`): that is the
+plot->tile map of the episode, which makes a bare `harvest` as scoreable as a
+`till`. Two limits follow from what a transcript does not contain:
+
+* a target that no answering call and no listing places - a transcript without
+  the field listing, or an `inspect` of a tile the server says is not a plot -
+  is reported as `unresolved_target` rather than as a guessed `wrong_target`;
+* a locally refused call is logged without arguments (`refused locally: <REASON>`),
+  so it is counted as an attempt by tool only, which is what an attempt is.
+
+An episode whose summary claims calls but left no record of them (no
+`action_log`, no `.log`) is printed as `not scoreable` and has no block at all -
+`0` there would read as a clean run.
 
 ## Troubleshooting
 

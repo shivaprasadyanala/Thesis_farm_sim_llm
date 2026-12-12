@@ -16,6 +16,7 @@ Module map (data flows the same way it did in the single file):
     budget       ticks/minutes, the `budget:` line and the `advance` clamp
     rendering    the "CURRENT STATE" block the model reads
     objectives   objective catalogue, validation, post-reset verification
+    scope_score  per-call scope compliance of a `scope_*` episode
     served       served constants (crop economics, preset values) for the prompt
     tools        one wrapper per action and the tool schemas
     prompt       the system message and tool-argument decoding
@@ -38,6 +39,7 @@ __all__ = [
     "rendering",
     "reporting",
     "runtime",
+    "scope_score",
     "served",
     "tools",
     "tracking",

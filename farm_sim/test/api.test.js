@@ -322,6 +322,27 @@ test('HTTP API and legacy protocol', async (t) => {
     assert.equal(started.body.state.tick, 0);
     assert.equal(started.body.state.player.energy, started.body.state.player.max_energy);
 
+    // The means are in place (an untilled plot), the position is not: `till` is a
+    // one-tile reach act, so the first call is a refusal the client can act on and
+    // the task still needs the walk the set-up deliberately does not take.
+    const tooFar = await postJson('/api/v1/action', {
+      type: 'till',
+      tile: [18, 8],
+      include_state: true,
+    });
+    assert.equal(tooFar.status, 200);
+    assert.equal(tooFar.body.ok, false);
+    assert.equal(tooFar.body.reason, 'TOO_FAR');
+    assert.equal(tooFar.body.state.objective.is_complete, false);
+
+    const walked = await postJson('/api/v1/action', {
+      type: 'move_to',
+      tile: [18, 8],
+      include_state: true,
+    });
+    assert.equal(walked.status, 200);
+    assert.equal(walked.body.ok, true, walked.body.message);
+
     const tilled = await postJson('/api/v1/action', { type: 'till', include_state: true });
     assert.equal(tilled.status, 200);
     assert.equal(tilled.body.ok, true, tilled.body.message);

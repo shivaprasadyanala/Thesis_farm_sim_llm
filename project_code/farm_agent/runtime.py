@@ -60,6 +60,11 @@ invalid_move_object = {}
 revisits = 0
 jumps = 0
 tool_calls = []            # names of the tool calls that succeeded
+#: One entry per call, refused ones included: `scope_score.record` writes the
+#: action, the arguments the model sent and the plot/crop/kg the server answered
+#: with. That log is what the scope-compliance read-out of a `scope_*` episode is
+#: derived from (`farm_agent/scope_score.py`), and it is written to the summary.
+action_log = []
 #: Three clocks, kept apart on purpose. `time_taken` is one server action
 #: (`POST /api/v1/action`), `llm_time_taken` is one chat completion, and
 #: `episode_seconds` is the whole agent loop - they are not interchangeable (the

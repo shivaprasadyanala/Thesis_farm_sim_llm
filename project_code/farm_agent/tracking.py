@@ -23,6 +23,9 @@ def reset_tracking():
     runtime.revisits = 0
     runtime.jumps = 0
     runtime.tool_calls = []
+    # The action log of `scope_score` goes with the tool calls it describes: an
+    # episode must never be scored on the previous episode's calls.
+    runtime.action_log = []
     runtime.time_taken = []
     runtime.llm_time_taken = []
     runtime.total_input_tokens = 0

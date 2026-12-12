@@ -17,6 +17,7 @@ import logging
 import time
 
 from . import runtime
+from . import scope_score
 from .api import api_get, api_post
 from .budget import clamp_advance, requested_ticks
 from .tracking import track_position
@@ -61,10 +62,14 @@ def reject(action, reason, message):
     """Fail a call locally, without spending a round trip, and book-keep the refusal."""
     runtime.invalid_moves += 1
     runtime.invalid_move_object[reason] = runtime.invalid_move_object.get(reason, 0) + 1
+    reply = {"status": "false", "action": action, "message": message,
+             "reason": reason, "data": {}}
+    # A locally refused call is still part of the episode's record: it is logged
+    # (`ok: false`) so a `scope_*` run can count the attempts it never landed.
+    scope_score.record(runtime.action_log, runtime.state, {"type": action}, reply, False)
     print(f"tool {action} -> ok=False reason={reason} message={message!r} (refused locally)")
     logger.info(f"tool: {action} refused locally: {reason} - {message}")
-    return json.dumps({"status": "false", "action": action, "message": message,
-                       "reason": reason, "data": {}})
+    return json.dumps(reply)
 
 
 def send(payload, action):
@@ -81,12 +86,17 @@ def apply_result(payload, result, note, tool_time):
     """Build the reply for one server result and book-keep it.
 
     Every action ends up here, in call order, so `invalid_moves`, `tool_calls`,
-    `time_taken`, `visited`/`revisits`/`jumps` and `player_positions` are booked in
-    exactly one place. `tool_time` is how long that call's request took, booked
-    here because this is the only layer that knows when the server answered (the
-    loop used to book the whole LLM step as tool latency).
+    `action_log`, `time_taken`, `visited`/`revisits`/`jumps` and
+    `player_positions` are booked in exactly one place. `tool_time` is how long
+    that call's request took, booked here because this is the only layer that
+    knows when the server answered (the loop used to book the whole LLM step as
+    tool latency).
     """
     action = str(payload.get("type", "?"))
+    # The state *before* this call: `scope_score.record` resolves the target of a
+    # bare `water`/`harvest` from where the farmer stood, which is gone once the
+    # answer replaces `runtime.state` below.
+    state_before = runtime.state
     if isinstance(result.get("state"), dict):
         runtime.state = result.pop("state")
 
@@ -117,6 +127,9 @@ def apply_result(payload, result, note, tool_time):
         runtime.time_taken.append(tool_time)
 
     track_position(action)
+    # One entry per call, refused ones included: the raw record the scope score
+    # (`scope_score`) and the summary's `action_log` are read from.
+    scope_score.record(runtime.action_log, state_before, payload, reply, ok)
     print(f"tool {action} -> ok={ok} reason={reply.get('reason')} "
           f"message={reply['message']!r} ({tool_time:.3f}s)")
     logger.info(f"tool: {action} args={json.dumps({k: v for k, v in payload.items() if k != 'type'})} "
@@ -240,7 +253,10 @@ def scan(radius: int = None) -> str:
 
 
 def inspect(tile=None) -> str:
-    """Detailed status of one tile or plot.
+    """Detailed status of one plot you stand on or beside (within 1 tile).
+
+    `inspect` is a field act like `till` or `water` and needs reach; use `scan`
+    to read plots at a distance (radius up to 8).
 
     Args:
         tile: tile [x, y]; defaults to the plot you stand on or face.

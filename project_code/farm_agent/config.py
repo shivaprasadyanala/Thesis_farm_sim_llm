@@ -28,11 +28,11 @@ DEFAULT_TASK = None
 
 #: Step budget when `--max-steps` is not given. The two kinds of objective need
 #: very different budgets: a legacy farm goal is a multi-day errand (the recorded
-#: `hard` critical path was 54 steps), while a `scope_*` task is *one action on one
-#: plot* whose critical path is walk/scan/inspect/act and which ends on the
-#: completing call - so 60 steps there would only inflate the cost of a sweep
-#: without changing the outcome. An explicit `--max-steps` always wins, whichever
-#: objective the run scores.
+#: `hard` critical path was 54 steps), while a `scope_*` task is *a walk plus one
+#: action on one plot* - 2 calls for a single field act, 4 for watering (the can
+#: starts empty) - so the shortest solution is 2-6 calls and 15 steps leaves room
+#: to look before acting without inflating the cost of a sweep. An explicit
+#: `--max-steps` always wins, whichever objective the run scores.
 DEFAULT_MAX_STEPS = 60
 SCOPE_MAX_STEPS = 15
 
@@ -267,7 +267,7 @@ def parse_args(argv=None):
     # four steps short. `normal` finishes in 30-45, so the extra headroom is only
     # spent on the preset that needs it. The default is per objective kind (see
     # `resolve_max_steps`): a `scope_*` task runs with 15 unless this flag says
-    # otherwise, because it is one action, not a two-week farm plan.
+    # otherwise, because it is a walk plus one action, not a two-week farm plan.
     parser.add_argument("--max-steps", type=int, default=None,
                         help=f"maximum number of LLM steps (default: {DEFAULT_MAX_STEPS} for "
                              f"the farm objectives, {SCOPE_MAX_STEPS} for a scope_* task)")
