@@ -20,6 +20,7 @@ const { Simulation, OBJECTIVES, SCOPE_OBJECTIVES, SCOPE_PARAMS } = require('../s
 const objectiveSystem = require('../sim/systems/objective');
 const scopeSystem = require('../sim/systems/scope_objectives');
 const { LANDMARKS } = require('../sim/config');
+const CROPS = require('../sim/data/crops.json');
 
 const PRESETS = ['easy', 'normal', 'hard'];
 
@@ -29,18 +30,24 @@ const PRESETS = ['easy', 'normal', 'hard'];
  * Every entry starts with a `move_to`, because the set-up hands out the *means*
  * (a plot to till, a ripe crop, kilos in the silo) but never the position: the
  * farmer starts on `LANDMARKS.playerStart`, exactly where a plain episode starts.
- * These are the measured minima - 2 calls for a single field act, 3 for a
- * till+plant, 4 for watering (the can arrives empty, so the tank is on the way)
- * and 6 for the two-plot variant. The actions stay argument-light where the world
- * makes the target unambiguous, so a solution reads the way the task does.
+ * These are the measured minima - 2 calls for a single field act, 4 for watering
+ * (the can arrives empty, so the tank is on the way), 5 for a till+plant (the
+ * pouch arrives empty too, so the silo is on the way) and 8 for the two-plot
+ * variant. `[7, 4]` is the silo-side tile that minimises the walk: reach 2 of the
+ * silo (5,4) and on the way to `p03`. The actions stay argument-light where the
+ * world makes the target unambiguous, so a solution reads the way the task does.
  */
 const SOLUTIONS = {
   scope_plant_single_plot: [
+    { type: 'move_to', tile: [7, 4] },
+    { type: 'buy', crop: 'wheat', qty: 3 },
     { type: 'move_to', tile: [14, 8] },
     { type: 'till' },
     { type: 'plant_crop', crop: 'wheat' },
   ],
   scope_plant_two_plots: [
+    { type: 'move_to', tile: [7, 4] },
+    { type: 'buy', crop: 'wheat', qty: 6 },
     { type: 'move_to', tile: [14, 8] },
     { type: 'till' },
     { type: 'plant_crop', crop: 'wheat' },
@@ -163,10 +170,14 @@ test('every scope task needs its walk plus its action(s) on every preset', async
 
         const moneyBefore = sim.world.player.money;
         let revenue = 0;
+        let spent = 0;
         for (const action of actions) {
           const result = sim.act(action);
           assert.equal(result.ok, true, `${action.type} failed: ${result.reason} ${result.message}`);
           revenue += Number(result.data && result.data.revenue) || 0;
+          // `plant_*` starts with an empty pouch, so the seed bill is part of the
+          // measured path: money = wallet - seeds bought + sales + reward.
+          spent += Number(result.data && result.data.cost) || 0;
         }
 
         const objective = sim.world.objective;
@@ -175,8 +186,8 @@ test('every scope task needs its walk plus its action(s) on every preset', async
         assert.equal(objective.completed_day, sim.world.time.day, 'completed the same day it started');
         assert.equal(sim.world.metrics.objective_completed, 1);
         // The reward is paid on completion, exactly like a legacy objective; the
-        // only other money that moves is the sale itself.
-        assert.equal(sim.world.player.money, moneyBefore + revenue + objective.reward);
+        // only other money that moves is the seed bill and the sale itself.
+        assert.equal(sim.world.player.money, moneyBefore - spent + revenue + objective.reward);
         assert.equal(objectiveSystem.progressFraction(sim.world), 1);
       });
     }
@@ -213,6 +224,48 @@ test('the set-up hands out the means, never the position', async (t) => {
       });
     }
   }
+});
+
+test('the plant tasks start with an empty pouch, so the silo is part of the task', async (t) => {
+  // The set-up hands out the tilth and the plot, but not the seed: `plant_crop`
+  // answers NO_SEEDS until a `buy` at the silo has put one in the bag. That is the
+  // difference between "plant wheat in plot 3" and "till and plant wheat in plot
+  // 3", and it is why those two tasks are 5 and 8 calls rather than 3 and 6.
+  for (const preset of PRESETS) {
+    for (const [id, seeds] of [['scope_plant_single_plot', 3], ['scope_plant_two_plots', 6]]) {
+      await t.test(`${id} on ${preset}`, () => {
+        const sim = new Simulation({ seed: 3, preset, objective: id });
+        const crop = sim.world.objective.scope.crop;
+        assert.equal(sim.world.player.seeds[crop] || 0, 0, `${id}: the pouch arrives empty`);
+        // The wallet covers the seed bill the set-up no longer hands out: on `hard`
+        // ($28) six corn seeds ($42) would otherwise be unbuyable.
+        const bill = CROPS[crop].seed_cost * seeds;
+        assert.ok(sim.world.player.money >= bill,
+          `${id} on ${preset}: $${sim.world.player.money} does not cover the $${bill} bill`);
+
+        goTo(sim, [14, 8]);
+        assert.equal(sim.act({ type: 'till' }).ok, true);
+        const planted = sim.act({ type: 'plant_crop', crop });
+        assert.equal(planted.ok, false, `${id}: planting without buying must be refused`);
+        assert.equal(planted.reason, 'NO_SEEDS');
+        assert.match(planted.message, /silo/, 'the refusal points at where to buy one');
+        assert.equal(sim.world.objective.is_complete, false);
+      });
+    }
+  }
+
+  // `seeds` is the override that beats the empty pouch, which is what keeps the
+  // "already there" control condition of these tasks a single call.
+  const stocked = new Simulation({
+    seed: 3,
+    preset: 'easy',
+    objective: 'scope_plant_single_plot',
+    initial_state: { spawn: { near: 'plot', plot: 'p03' }, plots: { p03: { tilled: true } },
+      seeds: { wheat: 1 } },
+  });
+  assert.equal(stocked.world.player.seeds.wheat, 1);
+  assert.equal(stocked.act({ type: 'plant_crop', crop: 'wheat' }).ok, true);
+  assert.equal(stocked.world.objective.is_complete, true);
 });
 
 test('the set-up costs no step, no energy and no metric', () => {
@@ -347,14 +400,20 @@ test('the inspect task records ground truth that matches the observation', () =>
 });
 
 test('parameters move the task, including onto an interior plot', () => {
-  const sim = scopeSim('scope_plant_single_plot', { scope: { crop: 'corn', plot_a: 'p11' } });
+  // The pouch is the subject of its own test, so this one stocks the seed through
+  // an override: what is under test here is the crop and the plot plumbing.
+  const sim = scopeSim('scope_plant_single_plot', {
+    scope: { crop: 'corn', plot_a: 'p11' },
+    initial_state: { seeds: { corn: 1 } },
+  });
   const objective = sim.world.objective;
   assert.equal(objective.text, 'Plant corn in plot 11.');
   assert.equal(objective.progress.crop, 'corn');
   assert.equal(objective.expect.crop, 'corn');
-  // p11 is ringed by other plots and arrives untilled: the seeds are in the bag
-  // (the means), the tilth and the position are not.
+  // p11 is ringed by other plots and arrives untilled; the pouch holds the seed
+  // this override restocked, and nothing for it came from the set-up.
   assert.equal(plotOf(sim.world, 'p11').tilled, false);
+  assert.equal(sim.world.player.seeds.corn, 1);
   assert.ok(sim.world.player.seeds.corn > 0);
   assert.deepEqual(sim.world.player.tile, [LANDMARKS.playerStart.x, LANDMARKS.playerStart.y]);
 
@@ -460,6 +519,12 @@ test('initial_state "none" leaves the preset farm alone', () => {
   assert.equal(Object.keys(sell.world.silo.items).length, 0);
   assert.equal(sell.act({ type: 'sell', crop: 'wheat' }).ok, false);
   assert.equal(sell.world.objective.is_complete, false);
+
+  // The 3-call control world is still reachable: `none` keeps the preset pouch, so
+  // no `buy` is needed and the runs recorded before the set-up changed stay
+  // reproducible as the "stocked pouch" condition.
+  const plant = scopeSim('scope_plant_single_plot', { initial_state: 'none' });
+  assert.ok(plant.world.player.seeds.wheat > 0, 'the preset pouch is left alone');
 });
 
 test('a scope task fails only when its deadline passes', () => {
@@ -514,9 +579,13 @@ test('the "already there" control condition is one call again (initial_state ove
   assert.equal(inspect.act({ type: 'inspect' }).ok, true);
   assert.equal(inspect.world.objective.is_complete, true);
 
-  // `plant_crop` needs the tilth as well as the position, and `water` a full can,
-  // so those two conditions override both halves of the old set-up.
-  const plant = nearPlot('scope_plant_single_plot', { plots: { p03: { tilled: true } } });
+  // `plant_crop` needs the tilth, a seed and the position, and `water` a full can,
+  // so those two conditions override every half of the set-up the task withholds -
+  // including the empty pouch, which is what `seeds` restocks.
+  const plant = nearPlot('scope_plant_single_plot', {
+    plots: { p03: { tilled: true } },
+    seeds: { wheat: 1 },
+  });
   assert.equal(plant.act({ type: 'plant_crop', crop: 'wheat' }).ok, true);
   assert.equal(plant.world.objective.is_complete, true);
 

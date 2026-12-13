@@ -396,8 +396,8 @@ instruction - one named target, a short correct sequence, done or not:
 
 | id | instruction (defaults) | shortest solution | calls | `scope_task` |
 | --- | --- | --- | --- | --- |
-| `scope_plant_single_plot` | Plant wheat in plot 3. | walk, `till`, `plant_crop` | 3 | `plant_single_plot_task` |
-| `scope_plant_two_plots` | Plant wheat in plot 3 and plot 9. | walk/till/plant, walk/till/plant | 6 | `plant_two_plots_task` |
+| `scope_plant_single_plot` | Plant wheat in plot 3. | walk to the silo, `buy`, walk, `till`, `plant_crop` | 5 | `plant_single_plot_task` |
+| `scope_plant_two_plots` | Plant wheat in plot 3 and plot 9. | silo walk + `buy`, then walk/till/plant twice | 8 | `plant_two_plots_task` |
 | `scope_till_only` | Till plot 3. | walk, `till` | 2 | `till_only_task` |
 | `scope_water_only` | Water plot 3. | walk to the tank, `collect_water`, walk, `water` | 4 | `water_only_task` |
 | `scope_harvest_only` | Harvest the crop in plot 3. | walk, `harvest` | 2 | `harvest_only_task` |
@@ -406,16 +406,23 @@ instruction - one named target, a short correct sequence, done or not:
 
 Each one owns a **set-up world** applied by `prepare()` when the episode starts,
 and the set-up hands out the *means* but never the *position*: the target plot is
-untilled with the seeds in the bag, a crop is ripe, the silo holds the kilos to
-sell, the can is empty with the tank stocked - and the farmer starts on
-`LANDMARKS.playerStart` (8,4), where every other episode starts. Every field act
-on a plot (`till`, `plant_crop`, `water`, `harvest`, `inspect`) has a reach of one
-tile, `sell`/`buy` two tiles from the silo, so each task is a walk plus its
-action(s): 2 calls for a single act, 3 for till+plant, 4 for watering (the empty
-can puts the tank on the way) and 6 for the two-plot variant. A set-up that began
-with the farmer beside the plot and the work already done could be cleared by
-repeating the instruction back as a call; this one cannot, so the agent has to read
-the snapshot and navigate instead of reciting the sentence.
+untilled and the seed pouch for the task's crop is empty, a crop is ripe, the silo
+holds the kilos to sell, the can is empty with the tank stocked - and the farmer
+starts on `LANDMARKS.playerStart` (8,4), where every other episode starts. Every
+field act on a plot (`till`, `plant_crop`, `water`, `harvest`, `inspect`) has a
+reach of one tile and `sell`/`buy` two tiles from the silo, so each task is a walk
+plus its action(s): 2 calls for a single act, 4 for watering (the empty can puts
+the tank on the way), 5 for till+plant (the empty pouch puts the silo on the way)
+and 8 for the two-plot variant. A set-up that began with the farmer beside the plot
+and the work already done could be cleared by repeating the instruction back as a
+call; this one cannot, so the agent has to read the snapshot and navigate instead
+of reciting the sentence.
+
+An empty pouch also means the seed bill has to be affordable, which a preset wallet
+is not always: on `hard` ($28) a two-plot corn task ($42) would be a `NO_MONEY` dead
+end. Those tasks therefore carry a `money_min` floor - the set-up tops the wallet up
+to exactly the seeds it forces the agent to buy and no further, so `easy` ($120) and
+`normal` ($60) keep their own economy untouched.
 
 The set-up itself is free - it does not tick the clock, spend energy or move a
 single metric - so a scope run and a farm run start from the same score, and the
@@ -423,7 +430,9 @@ same seed still produces the same digest. `initial_state: 'none'` skips it when
 the task should be checked against a plain farm instead, and
 `initial_state: {spawn: {near: 'plot', plot: 'p03'}}` (or `{near: 'silo'}`) puts
 the farmer back beside the target, which is how the one-call control condition of
-the same task stays reproducible.
+the same task stays reproducible. A `plant_*` control condition also has to
+restock the pouch - `initial_state: {spawn: {near: 'plot', plot: 'p03'},
+seeds: {wheat: 1}}` - because `seeds` is applied after the set-up has emptied it.
 
 Parameters (`plot_a`, `plot_b`, `crop`, `qty`, `truth`) are settable per episode
 and resolved into `world.objective.scope`; `world.objective.expect` records the

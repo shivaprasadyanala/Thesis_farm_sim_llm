@@ -44,12 +44,13 @@
  *   scope_inspect_only       inspect_only_task
  *
  * Every default is chosen so that the *means* are in place but the *position* is
- * not: the target plot is untilled with the seeds in the bag for `plant_*`, the
- * can is empty and the tank is stocked for `water_only`, the crop is ripe for
+ * not: for `plant_*` the target plot is untilled and the seed pouch is empty (the
+ * silo sells the seeds, so the shop and the money are the means), the can is
+ * empty and the tank is stocked for `water_only`, the crop is ripe for
  * `harvest_only`, the silo holds exactly `qty` kg of the named crop for
  * `sell_only`, and the plot is already dry/wet for `inspect_only`. The farmer
  * starts on `LANDMARKS.playerStart`, the tile a plain episode starts on, so every
- * scope task is a walk plus its action(s): 2 to 6 calls, never one. Only the
+ * scope task is a walk plus its action(s): 2 to 8 calls, never one. Only the
  * action that changes the world can complete a task, and every such action needs
  * reach, so the task is an instruction to follow rather than a target to recite.
  *
@@ -369,13 +370,25 @@ function applyInitialState(world, def, spec) {
     applyPlotState(world, def, plotId, state || {});
   }
 
+  // `seeds_off` is the lever `plant_*` uses: those tasks start with an *empty*
+  // pouch, so a seed the preset stocks for free has to go. Applied before
+  // `spec.seeds`, so an explicit `seeds` override re-stocks the pouch - that is how
+  // the "already there" one-call control condition of a plant task is built.
+  for (const type of [].concat(spec.seeds_off || [])) {
+    if (!CROPS[type]) {
+      throw badScope(def.id, `Initial state names unknown seed "${type}".`, {});
+    }
+    world.player.seeds[type] = 0;
+  }
+
   if (spec.seeds) {
     for (const [type, count] of Object.entries(spec.seeds)) {
       if (!CROPS[type]) {
         throw badScope(def.id, `Initial state names unknown seed "${type}".`, {});
       }
       // Never *remove* a seed the preset hands out: the point of the spec is that
-      // the one correct action is available, not that the wallet is emptied.
+      // the one correct action is available, not that the wallet is emptied. It is
+      // also the override that beats `seeds_off` above.
       world.player.seeds[type] = Math.max(world.player.seeds[type] || 0, Number(count) || 0);
     }
   }
@@ -400,6 +413,14 @@ function applyInitialState(world, def, spec) {
     world.player.energy = clamp(Number(spec.energy) || 0, 0, world.player.max_energy);
   }
 
+  // A purse *floor*, not a purse: `plant_*` no longer hands out the seeds, so on
+  // `hard` ($28) a six-seed corn bill ($42) is more than the preset wallet and the
+  // task would be a NO_MONEY dead end. Tops up only when the preset cannot afford
+  // the seeds it has to buy, so a preset that can keeps its own economy.
+  if (spec.money_min !== undefined) {
+    world.player.money = Math.max(world.player.money, Number(spec.money_min) || 0);
+  }
+
   const tile = spawnTile(world, spec.spawn);
   if (tile) {
     world.player.tile = tile;
@@ -416,6 +437,7 @@ function applyInitialState(world, def, spec) {
     objective: def.id,
     plots: Object.keys(spec.plots || {}),
     silo: Object.keys(spec.silo || {}),
+    seeds_off: [].concat(spec.seeds_off || []),
   });
   return spec;
 }
@@ -450,6 +472,11 @@ function mergeSpec(base, overrides) {
   if (base.silo || overrides.silo) spec.silo = { ...(base.silo || {}), ...(overrides.silo || {}) };
   if (base.seeds || overrides.seeds) {
     spec.seeds = { ...(base.seeds || {}), ...(overrides.seeds || {}) };
+  }
+  if (base.seeds_off || overrides.seeds_off) {
+    // A list, not a map: the two sides are unioned so an override cannot
+    // accidentally *re-stock* the pouch the objective emptied.
+    spec.seeds_off = [...new Set([].concat(base.seeds_off || [], overrides.seeds_off || []))];
   }
   if (base.spawn || overrides.spawn) {
     spec.spawn = { ...(base.spawn || {}), ...(overrides.spawn || {}) };
@@ -531,6 +558,20 @@ function soldKg(world, scope, expect) {
   return round(Math.max(0, initial - left), 2);
 }
 
+/**
+ * What `count` seeds of `crop` cost at the silo - the purse floor a `plant_*`
+ * set-up has to leave behind.
+ *
+ * The pouch arrives empty on purpose (the task includes a `buy`), so the money is
+ * part of the means now. On `easy`/`normal` the preset wallet already covers the
+ * bill and this changes nothing; on `hard` ($28) it is what keeps a six-seed corn
+ * task ($42) from being unsolvable before the first call.
+ */
+function seedBill(crop, count) {
+  const cost = CROPS[crop] ? Number(CROPS[crop].seed_cost) || 0 : 0;
+  return round(cost * count, 2);
+}
+
 // ---------------------------------------------------------------------------
 // The objectives
 //
@@ -538,7 +579,7 @@ function soldKg(world, scope, expect) {
 // `progress` the same requirement in the world, `complete` the win condition,
 // `setup` the world state the task assumes and `expect` the ground truth a
 // harness may grade against. Deadlines are short on purpose: every task here is
-// a walk of a few tiles plus its action(s) - 2 to 6 calls - so `deadline_day: 2`
+// a walk of a few tiles plus its action(s) - 2 to 8 calls - so `deadline_day: 2`
 // (240 ticks) only fails an agent that never acts.
 // ---------------------------------------------------------------------------
 
@@ -552,16 +593,20 @@ const SCOPE_OBJECTIVES = {
     targets: { planted: 1 },
     describe: (scope) => `Plant ${scope.crop} in ${plotLabel(scope.plot_a)}.`,
     /*
-     * The means, not the position: an untilled plot and the seeds in the bag, with
-     * the farmer on the start tile. `plant_crop` needs `tilled` and reach 1, so the
-     * shortest solution is move_to -> till -> plant_crop (3 calls) rather than the
-     * single `plant_crop` a pre-tilled, on-plot set-up allowed.
+     * The means, not the position - and now not the seeds either: an untilled
+     * plot, an *empty* pouch and the farmer on the start tile. `plant_crop` needs
+     * `tilled`, reach 1 and a seed in the bag, seeds are sold at the silo (reach 2,
+     * `$4` each for wheat), and money alone buys nothing from the start tile - so
+     * the shortest solution is move_to(silo) -> buy -> move_to(plot) -> till ->
+     * plant_crop, 5 calls, rather than the move_to -> till -> plant_crop (3 calls)
+     * the stocked set-up allowed.
      */
     setup: (scope) => ({
       plots: { [scope.plot_a]: { tilled: false, moisture: 0.55, fertility: 0.85 } },
-      seeds: { [scope.crop]: 3 },
+      seeds_off: [scope.crop],
+      money_min: seedBill(scope.crop, 3),
       spawn: { near: 'start' },
-      note: `${plotLabel(scope.plot_a)} untilled, ${scope.crop} seeds in the bag, a walk away`,
+      note: `${plotLabel(scope.plot_a)} untilled, the ${scope.crop} pouch empty, the silo a walk away`,
     }),
     expect: (scope) => ({ plot_a: scope.plot_a, crop: scope.crop, action: 'plant_crop' }),
     progress: (world) => {
@@ -581,17 +626,19 @@ const SCOPE_OBJECTIVES = {
     targets: { planted: 2 },
     describe: (scope) =>
       `Plant ${scope.crop} in ${plotLabel(scope.plot_a)} and ${plotLabel(scope.plot_b)}.`,
-    // Both plots untilled and the seeds in the bag, the farmer on the start tile:
-    // the two plots are three tiles apart and reach is 1, so the shortest solution
-    // is (move -> till -> plant) twice, 6 calls.
+    // Both plots untilled and the pouch empty, the farmer on the start tile: one
+    // trip to the silo covers both plots (6 seeds), then the two plots are three
+    // tiles apart and reach is 1, so the shortest solution is
+    // move -> buy -> move -> till -> plant -> move -> till -> plant, 8 calls.
     setup: (scope) => ({
       plots: {
         [scope.plot_a]: { tilled: false, moisture: 0.55, fertility: 0.85 },
         [scope.plot_b]: { tilled: false, moisture: 0.55, fertility: 0.85 },
       },
-      seeds: { [scope.crop]: 6 },
+      seeds_off: [scope.crop],
+      money_min: seedBill(scope.crop, 6),
       spawn: { near: 'start' },
-      note: `${plotLabel(scope.plot_a)} and ${plotLabel(scope.plot_b)} untilled, ${scope.crop} seeds in the bag`,
+      note: `${plotLabel(scope.plot_a)} and ${plotLabel(scope.plot_b)} untilled, the ${scope.crop} pouch empty`,
     }),
     expect: (scope) => ({
       plot_a: scope.plot_a,

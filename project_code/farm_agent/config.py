@@ -30,9 +30,10 @@ DEFAULT_TASK = None
 #: very different budgets: a legacy farm goal is a multi-day errand (the recorded
 #: `hard` critical path was 54 steps), while a `scope_*` task is *a walk plus one
 #: action on one plot* - 2 calls for a single field act, 4 for watering (the can
-#: starts empty) - so the shortest solution is 2-6 calls and 15 steps leaves room
-#: to look before acting without inflating the cost of a sweep. An explicit
-#: `--max-steps` always wins, whichever objective the run scores.
+#: starts empty), 5 for till+plant (the seed pouch starts empty too) - so the
+#: shortest solution is 2-8 calls and 15 steps leaves room to look before acting
+#: without inflating the cost of a sweep. An explicit `--max-steps` always wins,
+#: whichever objective the run scores.
 DEFAULT_MAX_STEPS = 60
 SCOPE_MAX_STEPS = 15
 

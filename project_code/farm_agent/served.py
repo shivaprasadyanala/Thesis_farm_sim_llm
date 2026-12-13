@@ -79,16 +79,43 @@ def days_per_season():
     return value if isinstance(value, (int, float)) else None
 
 
+#: The scope tasks whose set-up empties the seed pouch for the task's crop
+#: (`seeds_off` of `sim/systems/scope_objectives.js`): their shortest solution
+#: includes a `buy`, so the wallet cannot be described as already holding those
+#: seeds.
+EMPTY_POUCH_TASKS = ("scope_plant_single_plot", "scope_plant_two_plots")
+
+
+def current_scope_task():
+    """`(objective id, scope params)` of the episode being prompted, or `(None, {})`.
+
+    Read off the latest observation, like `preset_value`: the prompt must describe
+    the world the model is about to act in, not a default.
+    """
+    objective = (runtime.state or {}).get("objective") or {}
+    scope = objective.get("scope")
+    return objective.get("id"), (scope if isinstance(scope, dict) else {})
+
+
 def starting_wallet_text():
     """`$28 (you also hold wheat 2, rice 2, already paid for)` - preset-sized.
 
     The recorded `hard` run tried to buy four corn seeds ($28) with $20, got
     NO_MONEY, then bought two and could no longer afford a full field. The wallet
     and the free seeds are therefore stated together with what seed costs.
+
+    A `plant_*` scope task is the exception: its set-up empties the pouch for the
+    task's crop on purpose - the `buy` is part of the task - so that crop is left
+    out of the "already held" clause. Claiming seeds the snapshot does not show is
+    exactly the contradiction that makes a model plant before it buys.
     """
     money = preset_constant("starting_money")
     seeds = preset_value("starting_seeds")
     seeds = seeds if isinstance(seeds, dict) else {}
+    task, scope = current_scope_task()
+    if task in EMPTY_POUCH_TASKS:
+        emptied = str(scope.get("crop") or "wheat")
+        seeds = {name: count for name, count in seeds.items() if name != emptied}
     seeds_text = ", ".join(f"{name} {count}" for name, count in seeds.items() if count)
     wallet = f"${money:g}" if isinstance(money, (int, float)) else "limited"
     if money is None and not seeds_text:
