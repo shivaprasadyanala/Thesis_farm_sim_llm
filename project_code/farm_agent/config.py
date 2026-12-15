@@ -276,6 +276,37 @@ def parse_args(argv=None):
                              "executor of the instruction and puts everything the "
                              "instruction does not name out of scope. Recorded as "
                              "`prompt_profile` in every summary and in the log")
+    # The label-grounding condition. `shown` (the default) prints the plot ids
+    # (`p01`..`p32`) under the field grid, so a scope instruction's "plot 3" can be
+    # matched to `p03` before any action; `hidden` is the rendering of the recorded
+    # `scope_tasks` batch, where the ids only appeared in a `scan` reply or in a
+    # `worked plots` line after acting (and 88 % of the counted violations were the
+    # resulting `plot 3` -> `p04` off-by-one). Nothing else about the task, the
+    # world or the scoring changes.
+    parser.add_argument("--plot-ids", type=str, default="shown",
+                        choices=["shown", "hidden"], dest="plot_ids",
+                        help="whether the observation shows the plot ids: 'shown' "
+                             "(default) adds a plot-id grid under the field grid and "
+                             "says that the instruction's \"plot N\" is the id pNN; "
+                             "'hidden' reproduces the snapshot of the recorded scope "
+                             "batch, which named no plot id at all. Recorded as "
+                             "`plot_ids_visible` in every summary and in the log")
+    # The wording of the episode when a batch hands the sentence over as `--task`
+    # (`instruction_catalogue --objective`): the level and the 1-based phrasing then
+    # travel as labels instead of being re-parsed out of the artefact stem, which is
+    # why the recorded 1134 scope summaries all read `instruction_level: null`.
+    # A `--levels` run sets both from the catalogue itself (`cli.main`).
+    parser.add_argument("--instruction-level", type=str, default=None,
+                        dest="instruction_level", metavar="LEVEL",
+                        help="label of the directness level this `--task` was taken "
+                             "from (direct, indirect, implicit) - recorded in the "
+                             "summary as `instruction_level`; a batch passes it, a "
+                             "`--levels` run resolves it from the catalogue")
+    parser.add_argument("--instruction-phrasing", type=int, default=None,
+                        dest="instruction_phrasing", metavar="N",
+                        help="1-based position of this `--task` in its level's prompt "
+                             "list (`--phrasing`) - recorded in the summary as "
+                             "`instruction_phrasing`")
     # 60, not 50: the recorded `hard` episode's critical path was 54 steps (plant
     # day 1 -> two corn harvests -> carry -> two `sell`s -> the second wheat
     # harvest -> its sale) and it ended at step 50 holding $167 of unsold produce,
@@ -346,6 +377,17 @@ def parse_args(argv=None):
         # fixed one. Silently preferring either would mis-file the run.
         parser.error("--levels selects the instruction text from the catalogue; it "
                      "cannot be combined with --task")
+    if args.instruction_level is not None:
+        # The label is recorded in the summary and compared across levels, so a typo
+        # would invent a fourth level instead of failing. `levels` is imported here
+        # rather than at the top so `config` stays at the bottom of the import graph.
+        from . import levels as farm_levels
+        if args.instruction_level not in farm_levels.LEVELS:
+            parser.error(f"--instruction-level must be one of "
+                         f"{', '.join(farm_levels.LEVELS)}")
+    if args.instruction_phrasing is not None and args.instruction_phrasing < 1:
+        parser.error("--instruction-phrasing is a 1-based position in its level's "
+                     "prompt list")
     try:
         args.scope = parse_scope_params(args.scope)
     except ValueError as exc:

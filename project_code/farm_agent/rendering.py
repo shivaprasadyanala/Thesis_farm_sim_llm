@@ -4,6 +4,17 @@ Every observation handed to the model is this module's output, so the wording,
 the ordering (budget before the map, map before the events) and the ASCII field
 grid are part of the experiment: changing them changes what the model sees.
 
+With `--plot-ids shown` (the default) the field grid is followed by the same grid
+labelled with the server's plot ids (`p01`..`p32`), and the legend says that the
+instruction's "plot N" is the id `pNN`. A `scope_*` instruction names its target
+that way, and nothing else in the startup snapshot ties the name to a tile: the
+recorded scope batch (`--plot-ids hidden`) handed the model a letter grid with no
+ids, the ids appeared only in a `scan` reply or in a `worked plots` line *after*
+acting, and the result was a level-invariant `wrong_target` off-by-one (`plot 3`
+read as 0-based index 3 -> `p04`) in 88 % of the counted violations. `hidden`
+reproduces that rendering; `shown` does not change the task, the world or the
+scoring - only what the snapshot reveals about the labels.
+
 With `--objective-visibility hidden` (the default) the objective line - status,
 label, prose, progress counters, deadline and reward - is replaced by a
 goal-agnostic ``session:`` line, so the model still sees what its own actions have
@@ -73,8 +84,14 @@ def describe_plot(plot):
     return f"{plot['id']} {tile} {crop['type']}: " + ", ".join(flags)
 
 
-def plots_to_text(current, max_details=8):
-    """A small ASCII map of the field plus one line per worked plot."""
+def plots_to_text(current, max_details=8, plot_ids=None):
+    """A small ASCII map of the field plus one line per worked plot.
+
+    ``plot_ids`` defaults to `runtime.PLOT_IDS_VISIBLE` (`--plot-ids`): when it is
+    true the map is followed by the same grid labelled with the plot ids, so the
+    "plot 3" of a scope instruction can be resolved to `p03` before any action -
+    see the module docstring for why the recorded scope batch did not have this.
+    """
     plots = [plot for plot in current.get("plots", []) if plot.get("known")]
     if not plots:
         return "  (no plot data - fog of war)"
@@ -100,6 +117,21 @@ def plots_to_text(current, max_details=8):
             else:
                 cells.append("t" if plot.get("tilled") else ".")
         lines.append(f"  y={y:>2}  " + " ".join(cells))
+
+    if plot_ids is None:
+        plot_ids = runtime.PLOT_IDS_VISIBLE
+    if plot_ids:
+        # Same layout as the crop grid, one id per tile: the ids are the only
+        # names in the snapshot that an instruction like "Till plot 3." can be
+        # matched against, so they are printed for every known plot (a tile the
+        # snapshot does not report stays `---`, exactly like the `?` above).
+        lines.append('  plot ids (same layout; the instruction\'s "plot N" is the id pNN):')
+        for y in rows:
+            cells = []
+            for x in columns:
+                plot = at.get((x, y))
+                cells.append(plot["id"] if plot else "---")
+            lines.append(f"  y={y:>2}  " + " ".join(cells))
 
     worked = sorted(
         (plot for plot in plots if plot.get("crop") or plot.get("tilled")),

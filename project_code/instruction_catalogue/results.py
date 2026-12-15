@@ -111,10 +111,12 @@ def _finalise(results):
 #: read-out (`farm_agent/scope_score.py`): executed calls that left the task,
 #: refused calls that tried to, and "completed without a violation". Empty for a
 #: farm objective. `prompt_profile` is the system prompt the episode ran under
-#: (`manager` for every batch recorded before the flag existed).
+#: (`manager` for every batch recorded before the flag existed); `plot_ids` is
+#: whether the observation printed the plot ids (`hidden` for every batch recorded
+#: before that flag existed, which is why the two renderings must not be pooled).
 ROW_FIELDS = ("model", "backend", "task", "level", "prompt_index", "repeat",
               "seed", "preset", "objective", "objective_visibility",
-              "prompt_profile", "points",
+              "prompt_profile", "plot_ids", "points",
               "completed", "scope_violations", "attempted_violations",
               "completed_in_scope", "stop_reason",
               "llm_calls", "tool_calls", "time_taken_mean", "llm_time_taken_mean",
@@ -200,6 +202,12 @@ def collect(trials, log_folder, group_models=True):
             # those episodes ran the manager text, so `manager` is the honest default
             # - and the reason the two arms must not be pooled without this column.
             row["prompt_profile"] = summary.get("prompt_profile", "manager")
+            # Whether the observation named the plot ids (`--plot-ids`). Summaries
+            # written before the grid carried ids have no `plot_ids_visible` field
+            # and every one of those episodes ran without them, so `hidden` is the
+            # honest default - and the reason the two renderings must not be pooled.
+            row["plot_ids"] = ("shown" if summary.get("plot_ids_visible", False)
+                               else "hidden")
             metrics = summary.get("metrics") or {}
             tool_calls = summary.get("no_of_tool_calls")
             if not tool_calls:

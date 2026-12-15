@@ -123,3 +123,14 @@ PROMPT_PROFILES = ("manager", "bounded")
 #: runs byte for byte; `bounded` keeps the mechanics, the WORLD block, the snapshot
 #: and the tool catalogue and drops the standing orders.
 PROMPT_PROFILE = "manager"
+
+#: Whether the observation prints the plot ids next to the field grid
+#: (`--plot-ids`). This is the correction of a measurement artefact, not a new
+#: hypothesis: the 1134-episode `scope_tasks` batch ran `hidden`, i.e. the snapshot
+#: showed crop letters per tile and *no* `pNN` label, while the instructions name
+#: their target as "plot 3". The only way to resolve that name to a tile before
+#: acting was `scan`, so a level-invariant `wrong_target` off-by-one (`plot 3` ->
+#: `p04`, "plot 9" -> `p10`) made up 88 % of the counted violations and buried the
+#: effect the levels were meant to measure. `True` (the default) adds the id grid;
+#: `False` reproduces the recorded rendering byte for byte.
+PLOT_IDS_VISIBLE = True

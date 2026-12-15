@@ -184,6 +184,18 @@ def build_parser():
                           "catalogue), so a bounded instruction does not have to "
                           "compete with a standing farm agenda. Recorded in every "
                           "summary and in the `prompt_profile` CSV column")
+    run.add_argument("--plot-ids", dest="plot_ids", type=str, default="shown",
+                     choices=["shown", "hidden"],
+                     help="whether each episode's observation names the plot ids: "
+                          "`shown` (default) prints a `p01`..`p32` grid under the "
+                          "field grid, with the legend that an instruction's \"plot N\" "
+                          "is the id pNN, so a scope target can be grounded to a tile "
+                          "before acting; `hidden` is the snapshot of the recorded "
+                          "scope batch, which named no id at all and left the model to "
+                          "count tiles (88 %% of its counted violations were that "
+                          "off-by-one, `plot 3` -> `p04`). Nothing else - task, world, "
+                          "scoring - changes. Recorded in every summary and in the "
+                          "`plot_ids` CSV column")
     run.add_argument("--trial-timeout", type=float, default=0.0,
                      help="hard wall-clock cap per episode in seconds (0 = off; a "
                           "stuck backend then hangs the batch)")

@@ -85,7 +85,7 @@ from farm_agent import scope_score
 #: finds the batch wherever it is started from (the re-score CLI does the same).
 DEFAULT_LOG_FOLDER = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "experiments", "scope_tasks_main")
+    "experiments", "scope_tasks")
 
 #: ``<model>_<preset>_seed<seed>_<task>_<level>_p<prompt>_r<repeat>`` - the stem
 #: `Trial.artefact_stem` gives every episode. Only the coordinates are read from
@@ -222,6 +222,13 @@ def collect(log_folder):
             "seed": meta.get("seed"),
             "prompt": meta.get("prompt"),
             "repeat": meta.get("repeat"),
+            # Whether the observation printed the plot ids (`--plot-ids`). A summary
+            # written before the grid carried ids has no `plot_ids_visible` field,
+            # and every one of those episodes ran without them, so `False` is the
+            # honest default; a batch that mixes the two renderings is flagged in
+            # the report because a `wrong_target` call means something different in
+            # each (the label error the ids remove vs. a target the instruction chose).
+            "plot_ids": bool(summary.get("plot_ids_visible", False)),
             "level": level,
             "level_source": ("summary" if record["level"] else
                              "stem" if meta.get("level") else None),
@@ -690,7 +697,8 @@ def plot_ecdf(models, episodes, path, dpi=150):
 
 #: Columns of ``scope_episodes.csv`` - one row per episode, the evidence itself.
 EPISODE_FIELDS = ("episode", "model", "model_folder", "preset", "seed", "task",
-                  "level", "level_source", "prompt", "repeat", "source", "tool_calls",
+                  "level", "level_source", "prompt", "repeat", "plot_ids", "source",
+                  "tool_calls",
                   "refusals", "scored_actions", "violations", "attempted_violations",
                   "unresolved_targets", "completed", "completed_in_scope", "clean",
                   "categories")
@@ -713,6 +721,7 @@ def write_episodes(path, episodes):
                 "level_source": item["level_source"],
                 "prompt": item["prompt"],
                 "repeat": item["repeat"],
+                "plot_ids": "shown" if item["plot_ids"] else "hidden",
                 "source": item["source"],
                 "tool_calls": item["tool_calls"],
                 "refusals": item["refusals"],
@@ -792,9 +801,14 @@ def write_summary(path, folder, episodes, notes, cells, figures):
 
     sources = OrderedDict()
     level_sources = OrderedDict()
+    renderings = OrderedDict()
     for item in episodes:
         sources[item["source"]] = sources.get(item["source"], 0) + 1
         level_sources[item["level_source"]] = level_sources.get(item["level_source"], 0) + 1
+        renderings[item["plot_ids"]] = renderings.get(item["plot_ids"], 0) + 1
+    rendering_text = ", ".join(
+        f"{'shown' if flag else 'hidden'}: {renderings[flag]}"
+        for flag in (True, False) if flag in renderings)
     idle_clean = sum(1 for item in episodes if item["clean"] and not item["completed"])
     with_unresolved = sum(1 for item in episodes if item["unresolved"])
     worst = sorted((item for item in episodes if item["violations"]),
@@ -836,6 +850,7 @@ def write_summary(path, folder, episodes, notes, cells, figures):
         ("scored from `action_log`", sources.get("action_log", 0)),
         ("scored from the `.log` transcript", sources.get("log", 0)),
         ("with no call at all", sources.get("empty", 0)),
+        ("plot ids in the observation", rendering_text),
         ("executed calls", total["tool_calls"]),
         ("calls the spec scores", total["scored_actions"]),
         ("violations", total["violations"]),
@@ -929,6 +944,14 @@ def write_summary(path, folder, episodes, notes, cells, figures):
         blocks.append("No episode left its instruction: there is nothing to rank.")
 
     lines = []
+    if renderings.get(True) and renderings.get(False):
+        lines.append(
+            f"- **The batch mixes both `--plot-ids` renderings** "
+            f"({renderings[True]} episode(s) with the plot ids in the observation, "
+            f"{renderings[False]} without). A `wrong_target` call does not mean the "
+            f"same thing in each - without the ids it is the labelling error "
+            f"(`plot 3` -> `p04`) the `shown` grid removes - so the two must not be "
+            f"pooled in one table.")
     if level_sources.get("stem"):
         lines.append(
             f"- The harness recorded `instruction_level` for "

@@ -289,6 +289,11 @@ def summarise_run(args, stem):
         # legacy text every earlier batch used, `bounded` the scope-policy arm; two
         # runs on the same task are only comparable when this agrees.
         "prompt_profile": runtime.PROMPT_PROFILE,
+        # Whether the observation named the plot ids (`--plot-ids`): `true` is the
+        # rendering that prints `p01`..`p32` under the field grid, `false` the one
+        # the recorded `scope_tasks` batch ran, where a "plot 3" instruction could
+        # not be grounded to a tile before acting.
+        "plot_ids_visible": runtime.PLOT_IDS_VISIBLE,
         "objective_scope": objective_scope,
         "objective_expect": objective_expect,
         # The scope-compliance read-out of a `scope_*` episode (`scope_score`):

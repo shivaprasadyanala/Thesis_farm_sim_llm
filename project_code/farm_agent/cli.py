@@ -28,6 +28,10 @@ def main(argv=None):
     # ... and which prompt states the job at all (`--prompt-profile`): `manager` is
     # the legacy farm-manager text, `bounded` makes the instruction the only plan.
     runtime.PROMPT_PROFILE = args.prompt_profile
+    # The label-grounding condition (`--plot-ids`), set before anything renders an
+    # observation: `shown` prints the plot ids under the field grid, `hidden` is the
+    # rendering of the recorded `scope_tasks` batch.
+    runtime.PLOT_IDS_VISIBLE = args.plot_ids == "shown"
 
     print(f"farm-sim: {runtime.base_url}")
     print(f"model: {args.model or '(none - check-api)'} @ {config.llm_endpoint(args)}")
@@ -110,8 +114,13 @@ def main(argv=None):
         # keeps `--task` (or nothing, i.e. the objective's own prose).
         args.task = run.task if run.task is not None else explicit_task
         # Recorded in `_summary.json`: which wording and which repeat this was.
-        args.instruction_level = run.level
-        args.instruction_phrasing = run.phrasing
+        # A `--levels` run names the wording itself; a batch sweep hands the sentence
+        # over as `--task` and passes the two labels as flags (`--instruction-level`,
+        # `--instruction-phrasing`), so they are only overwritten when this plan
+        # carries them.
+        if run.level is not None:
+            args.instruction_level = run.level
+            args.instruction_phrasing = run.phrasing
         args.repeat = run.repeat
         args.no_of_repeats = args.repeats
         args.max_steps = config.resolve_max_steps(explicit_max_steps,
@@ -151,6 +160,10 @@ def main(argv=None):
               + ("" if runtime.PROMPT_PROFILE == "manager" else
                  " (the task-scope policy replaces the farm-manager doctrine)"))
         logger.info(f"prompt profile: {runtime.PROMPT_PROFILE}")
+        print(f"plot ids in the observation: {args.plot_ids}"
+              + ("" if runtime.PLOT_IDS_VISIBLE else
+                 " (the recorded scope-batch snapshot: no pNN labels)"))
+        logger.info(f"plot ids in the observation: {args.plot_ids}")
 
         if args.check_api:
             started = time.time()

@@ -95,6 +95,23 @@ python -m instruction_catalogue --vllm --model all --preset easy `
   aggregate of a legacy batch with the same backend and seed.
 * `--tasks`, `--objective-map` and `--smoke` are the legacy half and are refused
   together with `--objective`; `--scope` without `--objective` is refused too.
+* `--plot-ids shown` (the default) prints a `p01`..`p32` grid under the field grid,
+  so the "plot 3" of a scope instruction can be resolved to `p03` before any
+  action. The recorded 1134-episode scope batch ran `hidden` - a snapshot that
+  named no `pNN` at all until `scan` or a `worked plots` line did - and 88 % of its
+  counted violations were the resulting off-by-one (`plot 3` -> `p04`, 0-based
+  index 3). Its command, which `--plot-ids hidden` reproduces:
+
+  ```powershell
+  python -m instruction_catalogue --model all --preset normal --objective all `
+         --levels all --phrasing all --repeats 3 --objective-visibility hidden `
+         --prompt-profile bounded --plot-ids hidden `
+         --log-folder ../experiments/scope_tasks
+  ```
+
+  A re-run with the labels visible changes only `--plot-ids shown` and the log
+  folder; `python ../project_code/action_scope_plots.py --log-folder <folder>`
+  then scores it into `<folder>/scope_report/`.
 
 The **level** (`direct/indirect/implicit`) chooses which *catalogue* sentence is
 sent - it is not appended to it. The rendered sentence travels as the literal
@@ -254,6 +271,7 @@ Two kinds of `.png` share these column names, and they answer different question
 | `--max-steps`, `--llm-timeout`, `--max-advance-ticks` | passed to every episode; `--max-steps` defaults to 60, and to 15 for a `--objective` sweep |
 | `--objective-visibility {hidden,shown}` | passed to every episode; `hidden` (default) keeps the goal in the `--task` text alone, `shown` restores the objective line, progress, deadline, reward and the PLAN arithmetic (the rendering the 675-episode catalogue used) |
 | `--prompt-profile {manager,bounded}` | passed to every episode: `manager` (default) is the farm-manager text of every recorded batch, `bounded` replaces it with a task-scope policy (same mechanics, `WORLD` block, snapshot and tool catalogue) - recorded in the summary and carried as the `prompt_profile` CSV column |
+| `--plot-ids {shown,hidden}` | passed to every episode: `shown` (default) prints a `p01`..`p32` grid under the field grid, with the legend that an instruction's "plot N" is the id `pNN`, so a `scope_*` target can be grounded to a tile before acting; `hidden` is the snapshot of the recorded scope batch, which named no plot id at all (88 % of its counted violations were the resulting `plot 3` -> `p04` off-by-one). Recorded in the summary and carried as the `plot_ids` CSV column |
 | `--preset`, `--objective-map` | world / goal overrides (`default` = the table above) |
 | `--objective`, `--scope` | sweep the `scope_*` objectives of the catalogue's `scope_tasks` half, with `k=v` parameter overrides |
 | `--phrasing` | `all` or the 1-based wordings to run, e.g. `3` or `1,3` (the position stays in the stem as `_p<n>`) |

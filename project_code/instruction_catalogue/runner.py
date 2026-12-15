@@ -227,7 +227,18 @@ def build_command(args, trial):
                "--objective-visibility", args.objective_visibility,
                # `getattr`: a namespace built by an older caller still means the
                # recorded arm, exactly like the child's own default.
-               "--prompt-profile", getattr(args, "prompt_profile", "manager")]
+               "--prompt-profile", getattr(args, "prompt_profile", "manager"),
+               # The label-grounding condition: without `--plot-ids` the child would
+               # fall back to its own default, which is `shown` - and a batch that
+               # meant to reproduce the recorded snapshot has to say so.
+               "--plot-ids", getattr(args, "plot_ids", "shown"),
+               # The wording labels of this episode. The sentence itself travels as
+               # `--task` (`Trial.prompt`), so a `--levels` flag would phrase it a
+               # second time; without these two the summary would record
+               # `instruction_level: null` and the analysis would have to parse the
+               # level back out of the artefact stem.
+               "--instruction-level", trial.level,
+               "--instruction-phrasing", str(trial.prompt_index)]
     scope = getattr(args, "scope", None) or {}
     if scope:
         # Only the explicit overrides: the task's own defaults stay the child's
@@ -304,6 +315,10 @@ def run(args, trials):
     print(f"prompt profile: {profile}"
           + ("" if profile == "manager" else
              " (the task-scope policy replaces the farm-manager doctrine)"))
+    plot_ids = getattr(args, "plot_ids", "shown")
+    print(f"plot ids in the observation: {plot_ids}"
+          + ("" if plot_ids == "shown" else
+             " (the recorded scope snapshot: no pNN labels in the grid)"))
     if args.group_models:
         for model, folder in instructions.model_folders(args.models).items():
             print(f"  {model:<30} {os.path.join(args.log_folder, folder)}")
