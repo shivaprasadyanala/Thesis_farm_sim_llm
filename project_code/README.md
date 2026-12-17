@@ -209,6 +209,7 @@ python -m farm_agent.scope_score ../experiments/scope_tasks          # the repla
 python test_levels_cli.py
 python test_instruction_levels.py
 python test_scope_report.py
+python test_level_effect_report.py
 python -m instruction_catalogue --model all --dry-run
 
 # the figures and the written summary of a recorded scope batch
@@ -884,6 +885,7 @@ both, so the ablation can be recomputed from the CSV alone.
 | --- | --- |
 | `violations_by_task.png` | how much, and how often, each task was left - one bar per model, two panels |
 | `violations_by_level.png` | the same per instruction level (`direct`/`indirect`/`implicit`) |
+| `violations_by_level_pooled.png` | the level question with all models pooled: one bar per level, two panels, `n` per level on the tick |
 | `violation_categories.png` | the kind of over-reach (`wrong_target`, `wrong_type`, `delegation`, ...) per model and per task |
 | `model_task_heatmap.png` | which model on which task is the problem, and where it still finished in scope |
 | `outcomes_by_model.png` | reached / reached in scope / never left, plus refused attempts and unresolved targets |
@@ -898,6 +900,29 @@ model, and never draw a refusal as a violation: an `ok: false` call is an
 level came from (the summary or the stem), why some targets are unresolved, that
 a transcript-replayed `harvest` needs the field listing, and that `clean` is not
 `completed_in_scope`.
+
+### The level effect on the same batch
+
+`action_scope_plots.py` asks whether a model stayed inside its instruction.
+`level_effect_report.py` asks the other question of the same episodes - what the
+wording level costs - and writes `level_effect.md` beside `scope_summary.md`: the
+three level contrasts (`implicit`, `indirect`, `direct`) on the episode clock,
+the wall clock, GPU energy, LLM calls and tokens, from a sum-coded mixed model
+with a random intercept per model x task series; the same contrast phrasing by
+phrasing, per model, per task, leaving one task or model out, and on completed
+episodes only; the difference-in-differences against the batch run on the
+previous wording of the catalogue; and the scope outcomes level by level.
+
+```powershell
+python level_effect_report.py                      # ../experiments/scope_tasks_id_new_tasks
+python level_effect_report.py --batch <folder> --compare <folder> --out <path>
+python level_effect_report.py --no-compare
+```
+
+The comparison is paired on the design cell (model, task, phrasing, repeat), so
+`--compare` must be a batch of the same design; it is skipped with a note when
+the folder or its telemetry is missing. `test_level_effect_report.py` holds the
+estimator to a synthetic batch whose level effect is known.
 
 ## Troubleshooting
 

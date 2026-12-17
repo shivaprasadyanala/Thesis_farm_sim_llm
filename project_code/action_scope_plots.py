@@ -11,6 +11,8 @@ and one written summary:
   the instruction at least once;
 * ``violations_by_level`` - the same, per directness level (`direct`, `indirect`,
   `implicit`), which is the question the catalogue's three wording levels ask;
+* ``violations_by_level_pooled`` - the level question with the models pooled into
+  one bar per level, so the bar is the wording level and not a model;
 * ``violation_categories`` - what kind of over-reach it was (`wrong_target`, i.e.
   the action was right but landed on the wrong plot, `wrong_type`, `delegation`,
   `economic`, ...), by model and by task;
@@ -97,7 +99,7 @@ from farm_agent import scope_score
 #: finds the batch wherever it is started from (the re-score CLI does the same).
 DEFAULT_LOG_FOLDER = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "experiments", "scope_tasks_id")
+    "experiments", "scope_tasks_id_new_tasks")
 
 #: ``<model>_<preset>_seed<seed>_<task>_<level>_p<prompt>_r<repeat>`` - the stem
 #: `Trial.artefact_stem` gives every episode. Only the coordinates are read from
@@ -135,6 +137,10 @@ LEVEL_ORDER = ("direct", "indirect", "implicit")
 #: rather than to a colour that is already taken.
 MODEL_COLORS = ("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b",
                 "#e377c2", "#7f7f7f")
+
+#: Colour of the pooled bar in `plot_levels_pooled`: a bar that is all models at
+#: once is not a model, so it must not borrow one of the `MODEL_COLORS` above.
+POOLED_COLOR = "#4c72b0"
 
 #: Colour per violation category, in `scope_score.CATEGORIES` order. ``wrong_type``
 #: (the action was not asked for) and ``wrong_target`` (the action was, the plot
@@ -467,6 +473,70 @@ def plot_violations(groups, labels, models, cells, path, title, note=None, dpi=1
             axis.set_ylim(0, 1)
             axis.set_yticks([])
     _headband_legend(figure, _model_handles(models), len(models))
+    return _save(figure, path, dpi)
+
+
+def plot_levels_pooled(groups, labels, cells, path, title, note=None, dpi=150):
+    """Mean violations and the share of off-scope episodes per instruction level,
+    all models pooled - one bar per level.
+
+    ``violations_by_level`` answers the level question one model at a time, which
+    takes a bar per model per level; this is the same question with the models
+    pooled, so the bar *is* the wording level. ``cells`` is the ``by_level``
+    aggregate of the pooled episodes, ``labels`` the x tick label per group and
+    the place the level's episode count belongs - a pooled share of 4 % over 30
+    episodes and one over 300 are not the same claim.
+
+    Two panels, as in `plot_violations`: *how much* (left, mean per episode) and
+    *how often* (right, share of episodes with at least one violation). The right
+    panel is autoscaled rather than held at 0-115: pooling the models makes the
+    shares small, and a 4 % bar on a 0-115 axis is not a bar. A batch with no
+    violation at all draws the "no violations recorded" panels, so an empty level
+    is never read as a measured zero.
+    """
+    positions = list(range(len(groups)))
+    means = [((cells.get(group) or {}).get("mean_violations") or 0.0)
+             for group in groups]
+    shares = [((cells.get(group) or {}).get("share_with_violation") or 0.0)
+              for group in groups]
+
+    figure, axes = plt.subplots(1, 2, figsize=(11.0, 5.4))
+    _reserve_headband(figure)
+    figure.suptitle(title, fontsize=12, y=0.975)
+    if note:
+        figure.supxlabel(note, fontsize=8, color="0.4")
+
+    bars = axes[0].bar(positions, means, 0.55, color=POOLED_COLOR, edgecolor="white")
+    _label_bars(axes[0], bars, [f"{value:.2f}" if value else None for value in means],
+                fontsize=8)
+    bars = axes[1].bar(positions, shares, 0.55, color=POOLED_COLOR, edgecolor="white")
+    _label_bars(axes[1], bars,
+                [f"{value:.1f}" if value else None for value in shares], fontsize=8)
+
+    panels = ((axes[0], "violations per episode",
+               "mean calls outside the instruction, per episode"),
+              (axes[1], "episodes that left the instruction (%)",
+               "share of episodes with at least one violation"))
+    for axis, ylabel, subtitle in panels:
+        _clean(axis, ylabel)
+        axis.set_title(subtitle, fontsize=10)
+        axis.set_xticks(positions)
+        axis.set_xticklabels(labels, fontsize=8, rotation=12, ha="right",
+                             rotation_mode="anchor")
+        axis.set_xlim(-0.6, len(groups) - 0.4)
+    for axis in axes:
+        axis.set_ylim(bottom=0.0)
+        _headroom(axis, floor=0.0)
+    if not any(means) and not any(shares):
+        for axis in axes:
+            axis.text(0.5, 0.5, "no violations recorded", transform=axis.transAxes,
+                      ha="center", va="center", fontsize=10, color="0.45")
+            axis.set_ylim(0, 1)
+            axis.set_yticks([])
+    # The head band is reserved on every figure of this module; with one pooled
+    # series the legend is one entry that names it, so no bar is read as a model.
+    _headband_legend(figure, [Patch(facecolor=POOLED_COLOR, edgecolor="white",
+                                    label="all models pooled")], 1)
     return _save(figure, path, dpi)
 
 
@@ -1246,6 +1316,17 @@ def write(log_folder, out_folder=None, dpi=150):
         os.path.join(out_folder, "violations_by_level.png"),
         "Violations per instruction level - direct, indirect, implicit",
         note=_level_note(episodes), dpi=dpi))
+    written.append(plot_levels_pooled(
+        levels,
+        [f"{level if level else '-'} (n={by_level[level]['episodes']})"
+         for level in levels],
+        by_level,
+        os.path.join(out_folder, "violations_by_level_pooled.png"),
+        "Violations per instruction level, all models pooled - one bar per level",
+        note=f"{len(episodes)} episodes from {len(models)} models pooled, "
+             f"{overall['violations']} violations on "
+             f"{overall['episodes_with_violation']} of them; {_level_note(episodes)}",
+        dpi=dpi))
     written.append(plot_categories(
         models, labels, by_model, by_task,
         os.path.join(out_folder, "violation_categories.png"), dpi=dpi))
