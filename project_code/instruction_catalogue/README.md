@@ -163,6 +163,40 @@ is written either way; the CSV keeps such rows (`stop_reason = llm_error`).
 | `cli.py` | argparse, `models.yaml`, previews, exit codes |
 | `runner.py` | pre-flight, one subprocess per episode, resume/limit bookkeeping |
 | `results.py` | `_summary.json` -> `results[model][task][level]`, console tables, JSON + CSV |
+| `gpu_logs.py` | the `gpu_energy_logs/` tree: the wide/sample tables, the per-run series, the rows the energy figures read |
+| `plots.py` | the figures: one set per model and one set with all models on one axis |
+
+## Figures (after the batch)
+
+`plots.py` reads only the `_summary.json` files - plus `gpu_energy_logs/` when the
+batch was measured with `gpu_energy_cons.py`; no server, no LLM, no catalogue file:
+
+```powershell
+python -m instruction_catalogue.plots                # from project_code
+python plots.py                                      # same, from this folder
+python -m instruction_catalogue.plots --no-combined  # the per-model figures only
+```
+
+Two folders under the batch folder:
+
+* `figures/` - one set **per model**, named after the sanitised model id:
+  `<model>_completion.png` (goal reached, mean `points_v2`, stop-reason mix),
+  `<model>_latency.png` (one LLM request, one tool call, one episode - three
+  clocks, never one axis), `<model>_tradeoff.png` (score against wall clock),
+  `<model>_energy.png` / `<model>_energy_series.png` on a measured batch, and
+  `<model>_latency_completion.csv` (the numbers behind the bars).
+* `combined_figures/` - **all models on one axis**: `overview_by_model.png` (six
+  panels, x = model, bars = wording, a model's preset/task cells pooled),
+  `completion_by_cell.png`, `latency_by_cell.png` and `energy_by_cell.png` (one row
+  per preset/task cell, x = model, bars = wording, a shared y axis per column) and
+  `tradeoff_by_cell.png` (completion rate against mean episode time, one point per
+  model x wording). `--combined-folder` moves this folder; by default it is a
+  sibling of `figures/`, i.e. `<log-folder>/combined_figures`.
+
+The figures keep the rules the tables are counted by: an `llm_error` episode never
+played, so it is out of the completion rate and out of every latency mean and is
+counted as `err`; the three latency scopes never share an axis; energy is drawn
+gross and a missing joule figure is a gap, not a zero.
 
 ## A new catalogue file
 

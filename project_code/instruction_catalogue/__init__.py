@@ -24,7 +24,9 @@ Module map::
     results        the per-episode _summary.json files, aggregated into
                    results[model][task][level] plus a long-format CSV
     plots          the per-model figures (completion, the latency clocks, the
-                   trade-off) and the energy figures of a measured batch
+                   trade-off) and the energy figures of a measured batch, plus -
+                   in ``<batch>/combined_figures`` - the same figures with every
+                   model on one axis
     gpu_logs       the GPU energy tree of a measured batch (`../gpu_energy_cons.py`)
 
 The energy of a batch is measured by ``../gpu_energy_cons.py``, which wraps every

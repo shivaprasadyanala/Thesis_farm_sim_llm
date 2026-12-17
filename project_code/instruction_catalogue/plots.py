@@ -35,6 +35,23 @@ No energy tables are written here: ``gpu_energy_logs/`` already holds the wide
 table, the sample table and the per-cell means, and a second copy of the same
 numbers is a second copy that can disagree.
 
+The same call also writes the **all-model** figures into
+``<log_folder>/combined_figures`` (``--combined-folder`` moves them,
+``--no-combined`` skips them):
+
+* ``overview_by_model`` - six panels on one page, x = model, bars = wording, a
+  model's task cells pooled: completion, score, episode time, LLM requests and the
+  two energy figures;
+* ``completion_by_cell``, ``latency_by_cell``, ``energy_by_cell`` - the per-model
+  panels with the model moved from the title to the x axis: one row per
+  preset/task cell, every model side by side, so the question is "does the
+  wording do the same thing in every model" and not "what did this model do";
+* ``tradeoff_by_cell`` - one completion-against-wall-clock plane per cell, one
+  point per model x wording (colour = wording, marker = model).
+
+Not ``energy_series``: one thin line per run is a per-model figure, and five
+models' runs on one clock would be a wall of ink.
+
 Three rules the figures follow, all inherited from `results`:
 
 1. an episode the backend answered with ``llm_error`` never *played*, so it is
@@ -116,6 +133,13 @@ STOP_COLORS = OrderedDict([
 ])
 
 PRESET_ORDER = ("default", "easy", "normal", "hard")
+
+#: Sibling of the per-model ``figures`` folder: ``<batch>/combined_figures``.
+COMBINED_FOLDER = "combined_figures"
+
+#: One marker shape per model in the combined trade-off plane; the colour there
+#: stays the wording, so shape is what tells two models apart.
+MODEL_MARKERS = ("o", "s", "^", "D", "v", "P", "X", "*")
 
 
 def parse_stem(stem):
@@ -394,8 +418,13 @@ def _bar_offset(count, index, step):
 
 
 def _clean(axis, ylabel):
-    """Shared cosmetics: y grid, no top/right spine, a labelled y axis."""
-    axis.set_ylabel(ylabel, fontsize=9)
+    """Shared cosmetics: y grid, no top/right spine, a labelled y axis.
+
+    ``ylabel=None`` leaves the axis unlabelled: a grid shares one y axis per
+    column, and the label belongs on the top row only.
+    """
+    if ylabel:
+        axis.set_ylabel(ylabel, fontsize=9)
     axis.grid(axis="y", linestyle=":", linewidth=0.6, color="0.75")
     axis.set_axisbelow(True)
     for side in ("top", "right"):
@@ -473,14 +502,32 @@ def score_name(points_field):
     return "v2" if points_field == "points_v2" else "v1"
 
 
-def plot_completion(model, cells, path, dpi=150, points_field="points_v2"):
-    """Completion rate, mean score and the stop-reason mix, per cell and level.
+def _score_limits(collection):
+    """y range of a mean-score panel over one or more ``cells`` mappings.
 
-    Three panels, same x axis: the bar height answers "did it reach the goal", the
-    annotation ``k/n`` counts the episodes that *played* (an ``llm_error`` episode
-    is reported as ``k err`` instead of silently counting as a failure), and the
-    stack says *why* the rest stopped. The middle panel scores ``points_field`` and
-    says which one on its axis, because a v2 mean and a v1 mean are not comparable.
+    A v2 score can be negative - a failure that wasted crops or spent its actions
+    on invalid calls - and a bar under a hard zero would be clipped to
+    invisibility, so the axis starts at zero only when nothing is below it; the
+    third value says whether the zero line has to be drawn. Several mappings give
+    the range a grid shares down its score column.
+    """
+    scores = [cell["mean_points"] for cells in collection
+              for levels in cells.values() for cell in levels.values()
+              if cell and cell["mean_points"] is not None]
+    low = min(scores + [0.0])
+    return low * 1.15 if low < 0 else 0, max(scores + [100.0]) * 1.15, low < 0
+
+
+def _draw_completion(axes, cells, points_field, header=True, tick=None,
+                     tick_fontsize=8):
+    """The three completion panels of ``cells`` drawn on ``axes``; returns levels.
+
+    ``cells`` is the ``{group: {level: stats}}`` mapping `aggregate` returns. The
+    per-model figure passes a model's preset/task cells and leaves ``tick`` at
+    ``None`` - `cell_label` names them; the combined figures pass one model per
+    group and hand in a ``tick`` that names it - the panels do not care which, a
+    group is a group. ``header`` says whether the axes carry their titles and y
+    labels, which a grid says once, on its top row.
     """
     groups = list(cells)
     levels = levels_of(cells)
@@ -489,9 +536,6 @@ def plot_completion(model, cells, path, dpi=150, points_field="points_v2"):
     offsets = {level: [position + _bar_offset(len(levels), index, step)
                        for position in positions]
                for index, level in enumerate(levels)}
-
-    figure, axes = plt.subplots(1, 3, figsize=(17.5, 5.0), constrained_layout=True)
-    figure.suptitle(f"{model} - task completion by instruction directness", fontsize=12)
 
     for level in levels:
         color = LEVEL_COLORS.get(level, "#333333")
@@ -530,26 +574,38 @@ def plot_completion(model, cells, path, dpi=150, points_field="points_v2"):
 
     for axis in axes:
         axis.set_xticks(positions)
-        axis.set_xticklabels([cell_label(group) for group in groups], fontsize=8,
-                             rotation=12, ha="right", rotation_mode="anchor")
+        axis.set_xticklabels([(tick or cell_label)(group) for group in groups],
+                             fontsize=tick_fontsize, rotation=12, ha="right",
+                             rotation_mode="anchor")
         axis.set_xlim(-0.6, len(groups) - 0.4)
-    _clean(axes[0], "% episodes completed")
-    _clean(axes[1], f"mean score (points, {score_name(points_field)})")
-    _clean(axes[2], "% of episodes")
-    axes[0].set_title("goal reached (completed / played, err = llm_error)",
-                      fontsize=10)
-    axes[1].set_title(f"mean score ({score_name(points_field)})", fontsize=10)
-    axes[2].set_title("how the episodes ended", fontsize=10)
+    ylabels = ("% episodes completed",
+               f"mean score (points, {score_name(points_field)})", "% of episodes")
+    for axis, ylabel in zip(axes, ylabels):
+        _clean(axis, ylabel if header else None)
+    if header:
+        axes[0].set_title("goal reached (completed / played, err = llm_error)",
+                          fontsize=10)
+        axes[1].set_title(f"mean score ({score_name(points_field)})", fontsize=10)
+        axes[2].set_title("how the episodes ended", fontsize=10)
+    return levels
+
+
+def plot_completion(model, cells, path, dpi=150, points_field="points_v2"):
+    """Completion rate, mean score and the stop-reason mix, per cell and level.
+
+    Three panels, same x axis: the bar height answers "did it reach the goal", the
+    annotation ``k/n`` counts the episodes that *played* (an ``llm_error`` episode
+    is reported as ``k err`` instead of silently counting as a failure), and the
+    stack says *why* the rest stopped. The middle panel scores ``points_field`` and
+    says which one on its axis, because a v2 mean and a v1 mean are not comparable.
+    """
+    figure, axes = plt.subplots(1, 3, figsize=(17.5, 5.0), constrained_layout=True)
+    figure.suptitle(f"{model} - task completion by instruction directness", fontsize=12)
+    levels = _draw_completion(axes, cells, points_field)
     axes[0].set_ylim(0, 118)
-    scores = [cell["mean_points"] for levels in cells.values()
-              for cell in levels.values()
-              if cell and cell["mean_points"] is not None]
-    # A v2 score can be negative - a failure that wasted crops or spent its actions
-    # on invalid calls - and a bar under a hard zero would be clipped to
-    # invisibility, so the axis starts at zero only when nothing is below it.
-    low = min(scores + [0.0])
-    axes[1].set_ylim(low * 1.15 if low < 0 else 0, max(scores + [100.0]) * 1.15)
-    if low < 0:
+    bottom, top, below_zero = _score_limits([cells])
+    axes[1].set_ylim(bottom, top)
+    if below_zero:
         axes[1].axhline(0.0, color="0.35", linewidth=0.6)
     axes[2].set_ylim(0, 100)
     axes[0].legend(title="wording", fontsize=8, title_fontsize=8, frameon=False,
@@ -563,13 +619,27 @@ def plot_completion(model, cells, path, dpi=150, points_field="points_v2"):
     return _save(figure, path, dpi)
 
 
-def plot_latency(model, cells, path, dpi=150):
-    """The three clocks, one panel each - never on a shared axis.
+#: The three latency panels: (stat, scale, label format, unit, title). One clock
+#: per panel and one unit per axis - seconds per request, milliseconds per tool
+#: call, seconds per episode - and the order the panels are drawn in.
+LATENCY_SPECS = (("mean_s_llm", 1.0, "{:.2f}", "seconds",
+                  "one LLM request (client-side clock)"),
+                 ("mean_s_tool", 1000.0, "{:.1f}", "milliseconds",
+                  "one tool call (server round trip)"),
+                 ("mean_s_episode", 1.0, "{:.1f}", "seconds",
+                  "one episode (whole agent loop)"))
 
-    A bar is the mean of the cell's repeats; the episode panel carries a SEM
-    whisker because that is the scope whose spread a reader needs, and every bar is
-    annotated with its own value. ``mean_s_tool`` is shown in milliseconds: a round
-    trip to the farm server is ~20 ms here, so seconds would flatten it to 0.0.
+
+def _draw_latency_panel(axis, cells, spec, header=True, headroom=True,
+                        tick=None, tick_fontsize=8):
+    """One clock of ``cells`` drawn on ``axis``; returns ``(levels, peak)``.
+
+    ``cells`` is the ``{group: {level: stats}}`` mapping `aggregate` returns, so
+    the groups are one model's cells in the per-model figure and one model per
+    group in the combined grid - the panels only ever see groups. ``peak`` is the
+    tallest bar with its whisker, which a grid needs to set the shared y top once
+    per column: `_headroom` per row would multiply the shared limit once per row.
+    ``headroom=False`` leaves that top, and the empty-panel scale, to the caller.
     """
     groups = list(cells)
     levels = levels_of(cells)
@@ -578,52 +648,66 @@ def plot_latency(model, cells, path, dpi=150):
     offsets = {level: [position + _bar_offset(len(levels), index, step)
                        for position in positions]
                for index, level in enumerate(levels)}
-    specs = (("mean_s_llm", 1.0, "{:.2f}", "seconds",
-              "one LLM request (client-side clock)"),
-             ("mean_s_tool", 1000.0, "{:.1f}", "milliseconds",
-              "one tool call (server round trip)"),
-             ("mean_s_episode", 1.0, "{:.1f}", "seconds",
-              "one episode (whole agent loop)"))
+    key, scale, fmt, unit, title = spec
+    recorded = False
+    peak = 0.0
+    for level in levels:
+        color = LEVEL_COLORS.get(level, "#333333")
+        stats = [cells[group].get(level) for group in groups]
+        heights = [cell[key] * scale if cell and cell[key] is not None else 0.0
+                   for cell in stats]
+        recorded = recorded or any(heights)
+        errors = None
+        if key == "mean_s_episode":
+            errors = [(cell["sem_s_episode"] or 0.0) * scale if cell else 0.0
+                      for cell in stats]
+        bars = axis.bar(offsets[level], heights, step, label=level, color=color,
+                        edgecolor="white", yerr=errors, capsize=2,
+                        error_kw={"elinewidth": 0.8, "ecolor": "0.3"})
+        anchors = ([height + (error or 0.0) for height, error in zip(heights, errors)]
+                   if errors else None)
+        _label_bars(axis, bars, [fmt.format(value) if value else None
+                                 for value in heights], anchor=anchors)
+        whiskers = errors if errors else [0.0] * len(heights)
+        peak = max([peak] + [height + whisker
+                             for height, whisker in zip(heights, whiskers)])
+    _clean(axis, unit if header else None)
+    if header:
+        axis.set_title(title, fontsize=10)
+    if headroom:
+        _headroom(axis)
+    if not recorded:
+        # An empty panel must say so: a scripted `--check_api` round has no LLM
+        # clock, and a backend that only answered 403 has no timings either.
+        axis.text(0.5, 0.5, "no timings recorded", transform=axis.transAxes,
+                  ha="center", va="center", fontsize=10, color="0.45")
+        if headroom:
+            axis.set_ylim(0, 1)
+    axis.set_xticks(positions)
+    axis.set_xticklabels([(tick or cell_label)(group) for group in groups],
+                         fontsize=tick_fontsize, rotation=12, ha="right",
+                         rotation_mode="anchor")
+    axis.set_xlim(-0.6, len(groups) - 0.4)
+    return levels, peak
 
+
+def plot_latency(model, cells, path, dpi=150):
+    """The three clocks, one panel each - never on a shared axis.
+
+    A bar is the mean of the cell's repeats; the episode panel carries a SEM
+    whisker because that is the scope whose spread a reader needs, and every bar is
+    annotated with its own value. ``mean_s_tool`` is shown in milliseconds: a round
+    trip to the farm server is ~20 ms here, so seconds would flatten it to 0.0.
+    """
     figure, axes = plt.subplots(3, 1, figsize=(11.5, 10.8), sharex=True,
                                 constrained_layout=True)
     figure.suptitle(f"{model} - latency per scope (mean over the repeats)",
                     fontsize=12)
-
-    for axis, (key, scale, fmt, unit, title) in zip(axes, specs):
-        recorded = False
-        for level in levels:
-            color = LEVEL_COLORS.get(level, "#333333")
-            stats = [cells[group].get(level) for group in groups]
-            heights = [cell[key] * scale if cell and cell[key] is not None else 0.0
-                       for cell in stats]
-            recorded = recorded or any(heights)
-            errors = None
-            if key == "mean_s_episode":
-                errors = [(cell["sem_s_episode"] or 0.0) * scale if cell else 0.0
-                          for cell in stats]
-            bars = axis.bar(offsets[level], heights, step, label=level, color=color,
-                            edgecolor="white", yerr=errors, capsize=2,
-                            error_kw={"elinewidth": 0.8, "ecolor": "0.3"})
-            anchors = ([height + (error or 0.0) for height, error in zip(heights, errors)]
-                       if errors else None)
-            _label_bars(axis, bars, [fmt.format(value) if value else None
-                                     for value in heights], anchor=anchors)
-        _clean(axis, unit)
-        axis.set_title(title, fontsize=10)
-        _headroom(axis)
-        if not recorded:
-            # An empty panel must say so: a scripted `--check_api` round has no LLM
-            # clock, and a backend that only answered 403 has no timings either.
-            axis.text(0.5, 0.5, "no timings recorded", transform=axis.transAxes,
-                      ha="center", va="center", fontsize=10, color="0.45")
-            axis.set_ylim(0, 1)
+    levels = None
+    for axis, spec in zip(axes, LATENCY_SPECS):
+        levels, _peak = _draw_latency_panel(axis, cells, spec)
     axes[0].legend(title="wording", fontsize=8, title_fontsize=8, frameon=False,
                    loc="upper left", ncol=len(levels))
-    axes[-1].set_xticks(positions)
-    axes[-1].set_xticklabels([cell_label(group) for group in groups], fontsize=8,
-                             rotation=12, ha="right", rotation_mode="anchor")
-    axes[-1].set_xlim(-0.6, len(groups) - 0.4)
     return _save(figure, path, dpi)
 
 
@@ -748,6 +832,83 @@ ENERGY_SPECS = (("mean_energy_j", "sd_energy_j", "{:,.0f}", "joules",
                  "mean power (bar), highest sample (tick)"))
 
 
+def _draw_energy_panel(axis, cells, spec, header=True, headroom=True,
+                       tick=None, tick_fontsize=8, label_fontsize=7):
+    """One energy panel of ``cells`` drawn on ``axis``; returns ``(levels, peak)``.
+
+    The two embellishments of the per-model figure are found by the stat they
+    belong to and not by the panel's position, so a grid may lay them out its own
+    way: the ``k/n`` note goes on the joules-per-episode panel (``n_ok`` is what
+    says a mean was built from fewer runs than the cell planned) and the highest
+    power sample is ticked over the watts panel. ``peak`` and ``headroom`` are the
+    grid's, as in `_draw_latency_panel`; ``label_fontsize`` is the grid's too - a
+    panel with five models x three wordings in it has narrower bars than a
+    per-model panel and a joule figure is six characters long.
+    """
+    groups = list(cells)
+    levels = levels_of(cells)
+    step = _step(len(levels))
+    positions = list(range(len(groups)))
+    offsets = {level: [position + _bar_offset(len(levels), index, step)
+                       for position in positions]
+               for index, level in enumerate(levels)}
+    key, spread_key, fmt, unit, title = spec
+    recorded = False
+    peak = 0.0
+    for level in levels:
+        color = LEVEL_COLORS.get(level, "#333333")
+        stats = [cells[group].get(level) for group in groups]
+        heights = [cell[key] if cell and cell[key] is not None else 0.0
+                   for cell in stats]
+        recorded = recorded or any(heights)
+        errors = ([(cell[spread_key] or 0.0) if cell else 0.0 for cell in stats]
+                  if spread_key else None)
+        bars = axis.bar(offsets[level], heights, step, label=level, color=color,
+                        edgecolor="white", yerr=errors, capsize=2,
+                        error_kw={"elinewidth": 0.8, "ecolor": "0.3"})
+        texts = []
+        for cell in stats:
+            if not cell or cell[key] is None:
+                texts.append(None)
+                continue
+            text = fmt.format(cell[key])
+            if key == "mean_energy_j" and cell["n_ok"] != cell["n"]:
+                # Only where something went wrong: a partial mean must not look
+                # like a cell that measured every attempt it planned.
+                text += f"\n{cell['n_ok']}/{cell['n']}"
+            texts.append(text)
+        anchors = ([height + (error or 0.0) for height, error in zip(heights, errors)]
+                   if errors else None)
+        _label_bars(axis, bars, texts, anchor=anchors, fontsize=label_fontsize)
+        if key == "mean_avg_power_w":
+            peaks = [cell["peak_power_w"] if cell and cell["peak_power_w"]
+                     else 0.0 for cell in stats]
+            axis.scatter(offsets[level], peaks, marker="_", s=70, color="0.15",
+                         linewidth=1.2, zorder=3)
+            peak = max([peak] + peaks)
+        whiskers = errors if errors else [0.0] * len(heights)
+        peak = max([peak] + [height + whisker
+                             for height, whisker in zip(heights, whiskers)])
+    _clean(axis, unit if header else None)
+    if header:
+        axis.set_title(title, fontsize=10)
+    if headroom:
+        _headroom(axis)
+    if not recorded:
+        # A measured batch can still hold a cell with no figure at all: the
+        # envelope never closed, or the episode died before it ran.
+        axis.text(0.5, 0.5, "no energy recorded", transform=axis.transAxes,
+                  ha="center", va="center", fontsize=10, color="0.45")
+        if headroom:
+            axis.set_ylim(0, 1)
+    axis.set_xticks(positions)
+    axis.set_xticklabels([(tick or cell_label)(group) for group in groups],
+                         fontsize=tick_fontsize, rotation=12, ha="right",
+                         rotation_mode="anchor")
+    axis.set_xlim(-0.6, len(groups) - 0.4)
+    return levels, peak
+
+
 def plot_energy(model, cells, path, dpi=150):
     """What an episode costs: joules, joules per point, and the watts it held.
 
@@ -762,66 +923,14 @@ def plot_energy(model, cells, path, dpi=150):
     A cell whose attempts did not all produce a figure is annotated ``k/n``: a mean
     built from two of three runs is then visible instead of merely lower.
     """
-    groups = list(cells)
-    levels = levels_of(cells)
-    step = _step(len(levels))
-    positions = list(range(len(groups)))
-    offsets = {level: [position + _bar_offset(len(levels), index, step)
-                       for position in positions]
-               for index, level in enumerate(levels)}
-
     figure, axes = plt.subplots(1, 3, figsize=(17.5, 5.0), constrained_layout=True)
     figure.suptitle(f"{model} - what an episode costs (mean over the repeats)",
                     fontsize=12)
-
-    for axis, (key, spread_key, fmt, unit, title) in zip(axes, ENERGY_SPECS):
-        recorded = False
-        for level in levels:
-            color = LEVEL_COLORS.get(level, "#333333")
-            stats = [cells[group].get(level) for group in groups]
-            heights = [cell[key] if cell and cell[key] is not None else 0.0
-                       for cell in stats]
-            recorded = recorded or any(heights)
-            errors = ([(cell[spread_key] or 0.0) if cell else 0.0 for cell in stats]
-                      if spread_key else None)
-            bars = axis.bar(offsets[level], heights, step, label=level, color=color,
-                            edgecolor="white", yerr=errors, capsize=2,
-                            error_kw={"elinewidth": 0.8, "ecolor": "0.3"})
-            texts = []
-            for cell in stats:
-                if not cell or cell[key] is None:
-                    texts.append(None)
-                    continue
-                text = fmt.format(cell[key])
-                if axis is axes[0] and cell["n_ok"] != cell["n"]:
-                    # Only where something went wrong: a partial mean must not look
-                    # like a cell that measured every attempt it planned.
-                    text += f"\n{cell['n_ok']}/{cell['n']}"
-                texts.append(text)
-            anchors = ([height + (error or 0.0) for height, error in zip(heights, errors)]
-                       if errors else None)
-            _label_bars(axis, bars, texts, anchor=anchors)
-            if spread_key is None and axis is axes[2]:
-                peaks = [cell["peak_power_w"] if cell and cell["peak_power_w"]
-                         else 0.0 for cell in stats]
-                axis.scatter(offsets[level], peaks, marker="_", s=70, color="0.15",
-                             linewidth=1.2, zorder=3)
-        _clean(axis, unit)
-        axis.set_title(title, fontsize=10)
-        _headroom(axis)
-        if not recorded:
-            # A measured batch can still hold a cell with no figure at all: the
-            # envelope never closed, or the episode died before it ran.
-            axis.text(0.5, 0.5, "no energy recorded", transform=axis.transAxes,
-                      ha="center", va="center", fontsize=10, color="0.45")
-            axis.set_ylim(0, 1)
+    levels = None
+    for axis, spec in zip(axes, ENERGY_SPECS):
+        levels, _peak = _draw_energy_panel(axis, cells, spec)
     axes[0].legend(title="wording", fontsize=8, title_fontsize=8, frameon=False,
                    loc="upper left", ncol=len(levels))
-    for axis in axes:
-        axis.set_xticks(positions)
-        axis.set_xticklabels([cell_label(group) for group in groups], fontsize=8,
-                             rotation=12, ha="right", rotation_mode="anchor")
-        axis.set_xlim(-0.6, len(groups) - 0.4)
     return _save(figure, path, dpi)
 
 
@@ -864,6 +973,397 @@ def plot_energy_series(model, series, path, dpi=150):
     return _save(figure, path, dpi)
 
 
+def pooled_levels(cells):
+    """``{level: stats}`` of one model with its preset/task cells pooled.
+
+    The per-cell figures say how a wording behaves in one world; this is the
+    model's average over its cells, which is what an all-model comparison needs.
+    Built from the episodes with `_cell_stats`, so ``played`` / ``errors`` /
+    ``completed`` still count episodes and an ``llm_error`` episode is still not a
+    failure.
+    """
+    collected = {}
+    for levels in cells.values():
+        for level, stats in levels.items():
+            collected.setdefault(level, []).extend(stats["episodes"])
+    return OrderedDict((level, _cell_stats(collected[level]))
+                       for level in level_order(collected))
+
+
+def pooled_energy(rows):
+    """``{level: stats}`` of one model's energy runs with its cells pooled."""
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(str(row.get("level", "")), []).append(row)
+    return OrderedDict((level, _energy_cell_stats(grouped[level]))
+                       for level in level_order(grouped))
+
+
+def _cells_of(models):
+    """The preset/task cells the batch ran, in `aggregate` order.
+
+    A cell is kept once however many models ran it: the by-cell figures use the
+    list for their rows.
+    """
+    cells = set()
+    for model_cells in models.values():
+        cells.update(model_cells)
+    return sorted(cells, key=lambda item: (_preset_rank(item[0]), _task_rank(item[1]),
+                                           item[1]))
+
+
+def _by_cell(models, cell):
+    """``{model: {level: stats}}`` of one preset/task cell - `aggregate` transposed.
+
+    A model that never ran the cell is left out rather than drawn as a row of
+    zero bars, so a batch whose models ran different tasks still reads honestly.
+    """
+    return OrderedDict((model, cells[cell]) for model, cells in models.items()
+                       if cell in cells)
+
+
+def _levels_of_models(models):
+    """The wordings that occur anywhere in ``models``, in catalogue order."""
+    return level_order({level for cells in models.values()
+                        for levels in cells.values() for level in levels})
+
+
+def wording_handles(levels):
+    """One legend patch per wording, in catalogue order - the combined legends."""
+    return [Patch(color=LEVEL_COLORS.get(level, "#333333"), label=level)
+            for level in levels]
+
+
+def _stop_handles(models):
+    """One legend patch per stop reason that occurs anywhere in ``models``."""
+    return [Patch(color=color, label=reason.replace("_", " "))
+            for reason, color in STOP_COLORS.items()
+            if any(cell and cell["stop_counts"].get(reason)
+                   for cells in models.values() for levels in cells.values()
+                   for cell in levels.values())]
+
+
+def _grid(labels, columns, width, row_height):
+    """A grid of ``labels`` rows by ``columns`` panels, one y axis per column.
+
+    Every row also gets a narrow column on its left that is not a panel: it holds
+    the row's name turned on its side. A name written over the first panel's title
+    collides with the column title above it, and one written into the panel lands
+    on the bars. Returns the figure and the panels only - the label column is not
+    something a caller draws into.
+    """
+    figure, axes = plt.subplots(len(labels), columns + 1,
+                                figsize=(width, row_height * len(labels) + 0.8),
+                                constrained_layout=True, sharey="col", squeeze=False,
+                                gridspec_kw={"width_ratios": [0.12] + [1.0] * columns})
+    for row, label in enumerate(labels):
+        holder = axes[row][0]
+        holder.set_axis_off()
+        holder.text(0.5, 0.5, label, rotation=90, ha="center", va="center",
+                    fontsize=10, fontweight="bold", transform=holder.transAxes)
+    return figure, [list(row_axes)[1:] for row_axes in axes]
+
+
+#: The six overview panels: (kind, y label, title). ``kind`` picks the numbers out
+#: of `pooled_levels` and `pooled_energy`; x is the model and the bars are the
+#: wordings. ``{score}`` is filled in with `score_name`, so the score panel says
+#: whether it is the v2 or the v1 reward.
+OVERVIEW_SPECS = (("episodes", "% episodes completed",
+                   "goal reached (completed / played, cells pooled)"),
+                  ("points", "mean score (points, {score})", "mean score ({score})"),
+                  ("episode", "seconds",
+                   "one episode (whole agent loop, whisker = sem)"),
+                  ("llm_calls", "LLM requests per episode", "LLM requests per episode"),
+                  ("energy", "joules", "energy per episode (gross draw)"),
+                  ("joules_per_point", "joules per point",
+                   "energy per point gained (lower is better)"))
+
+
+def _overview_series(kind, names, pooled, measured, level):
+    """The heights, labels and whiskers of one wording in one overview panel.
+
+    ``pooled`` is ``{model: {level: stats}}`` from `pooled_levels`, ``measured``
+    the same shape from `pooled_energy` and may be empty. Returns three lists of
+    ``len(names)``: the bar height (0 where the model has no such cell), the label
+    over the bar (``None`` for a gap) and the whisker (``None`` when the panel has
+    none - only the episode clock carries one).
+    """
+    heights, texts, errors = [], [], []
+    for name in names:
+        stats = pooled.get(name, {}).get(level)
+        energy_stats = measured.get(name, {}).get(level)
+        height, text, error = 0.0, None, None
+        if kind == "episodes" and stats:
+            height = stats["completion_rate"] or 0.0
+            text = f"{stats['completed']}/{stats['played']}"
+        elif kind == "points" and stats:
+            height = stats["mean_points"] or 0.0
+            text = f"{stats['mean_points']:.0f}"
+        elif kind == "episode" and stats:
+            height = stats["mean_s_episode"] or 0.0
+            text = f"{stats['mean_s_episode']:.1f}"
+            error = stats["sem_s_episode"] or 0.0
+        elif kind == "llm_calls" and stats:
+            height = stats["mean_llm_calls"] or 0.0
+            text = f"{stats['mean_llm_calls']:.1f}"
+        elif kind == "energy" and energy_stats:
+            height = energy_stats["mean_energy_j"] or 0.0
+            text = f"{energy_stats['mean_energy_j']:,.0f}"
+        elif kind == "joules_per_point" and energy_stats:
+            height = energy_stats["mean_j_per_point"] or 0.0
+            text = f"{energy_stats['mean_j_per_point']:,.1f}"
+        heights.append(height)
+        texts.append(text)
+        errors.append(error)
+    return heights, texts, errors
+
+
+def plot_overview(models, path, dpi=150, points_field="points_v2", energy=None):
+    """Every model on one page: six panels, x = model, bars = wording.
+
+    The per-model figure answers "what did this model do"; this one answers "does
+    the wording do the same thing everywhere", with a model's preset/task cells
+    pooled into one bar per wording (`pooled_levels`) so that no cell's farm gets
+    a longer axis than another's. Completion counts the pooled episodes (``k/n``
+    next to the bar), the episode clock carries its sem, and the two energy panels
+    say ``no energy recorded`` on a batch that was never measured - a gap is not a
+    zero bar. The by-cell figures are what says whether the pooled mean hides a
+    step between two farms.
+    """
+    names = list(models)
+    pooled = OrderedDict((name, pooled_levels(cells)) for name, cells in models.items())
+    measured = OrderedDict()
+    for name in names:
+        rows = (energy or {}).get(name)
+        if rows:
+            measured[name] = pooled_energy(rows)
+    levels = level_order({level for stats in pooled.values() for level in stats})
+    step = _step(len(levels))
+    positions = list(range(len(names)))
+    offsets = {level: [position + _bar_offset(len(levels), index, step)
+                       for position in positions]
+               for index, level in enumerate(levels)}
+
+    # Two panels across, three down: a panel has to be wide enough for five models
+    # x three wordings and a value label over each bar, and a third column would
+    # leave the joule figures of two neighbouring bars on top of each other.
+    figure, axes = plt.subplots(3, 2, figsize=(15.5, 13.2), constrained_layout=True)
+    figure.suptitle("all models - the wording effect, task cells pooled per model",
+                    fontsize=12)
+    for axis, (kind, ylabel, title) in zip(axes.ravel(), OVERVIEW_SPECS):
+        recorded = False
+        for level in levels:
+            heights, texts, errors = _overview_series(kind, names, pooled, measured,
+                                                      level)
+            recorded = recorded or any(heights)
+            whiskers = errors if kind == "episode" else None
+            bars = axis.bar(offsets[level], heights, step, label=level,
+                            color=LEVEL_COLORS.get(level, "#333333"),
+                            edgecolor="white", yerr=whiskers, capsize=2,
+                            error_kw={"elinewidth": 0.8, "ecolor": "0.3"})
+            if kind == "episodes":
+                anchors = [max(height, 5.0) for height in heights]
+            elif whiskers:
+                anchors = [height + (error or 0.0)
+                           for height, error in zip(heights, errors)]
+            else:
+                anchors = None
+            _label_bars(axis, bars, texts, anchor=anchors, fontsize=6)
+        score = {"score": score_name(points_field)}
+        _clean(axis, ylabel.format(**score))
+        axis.set_title(title.format(**score), fontsize=10)
+        if recorded:
+            _headroom(axis)
+        else:
+            # A measured batch only; an unmeasured one has no joule figure at all,
+            # and four empty panels must say why rather than read as zero cost.
+            axis.text(0.5, 0.5, "no energy recorded" if kind in ("energy",
+                                                                 "joules_per_point")
+                      else "no data recorded", transform=axis.transAxes,
+                      ha="center", va="center", fontsize=10, color="0.45")
+            axis.set_ylim(0, 1)
+        axis.set_xticks(positions)
+        axis.set_xticklabels(names, fontsize=7, rotation=12, ha="right",
+                             rotation_mode="anchor")
+        axis.set_xlim(-0.6, len(names) - 0.4)
+    figure.legend(handles=wording_handles(levels), title="wording",
+                  loc="outside lower center", ncol=len(levels), frameon=False,
+                  fontsize=8, title_fontsize=8)
+    return _save(figure, path, dpi)
+
+
+def plot_completion_by_cell(models, path, dpi=150, points_field="points_v2"):
+    """Every model on one task cell: one row per cell, x = model, bars = wording.
+
+    The same three panels as `plot_completion` with the model moved from the
+    figure title to the x axis, so the question is "for this farm, do all the
+    models answer the wording the same way" - which five per-model figures cannot
+    answer. The y axis is shared down each column: a 40 % bar in the top row is
+    the same height as a 40 % bar in the last one.
+    """
+    cells = _cells_of(models)
+    panels = [_by_cell(models, cell) for cell in cells]
+    figure, axes = _grid([cell_label(cell) for cell in cells], 3, 17.5, 3.6)
+    for row, cell in enumerate(cells):
+        _draw_completion(axes[row], panels[row], points_field, header=(row == 0),
+                         tick=model_label, tick_fontsize=7)
+    bottom, top, below_zero = _score_limits(panels)
+    for row in range(len(cells)):
+        axes[row][0].set_ylim(0, 118)
+        axes[row][1].set_ylim(bottom, top)
+        if below_zero:
+            axes[row][1].axhline(0.0, color="0.35", linewidth=0.6)
+        axes[row][2].set_ylim(0, 100)
+    figure.suptitle("all models - task completion by instruction directness "
+                    "(one row per task cell)", fontsize=12)
+    handles = wording_handles(_levels_of_models(models)) + _stop_handles(models)
+    figure.legend(handles=handles,
+                  title="colour = wording (bars) / stop reason (stack)",
+                  loc="outside lower center", ncol=min(len(handles), 6),
+                  frameon=False, fontsize=7, title_fontsize=8)
+    return _save(figure, path, dpi)
+
+
+def plot_latency_by_cell(models, path, dpi=150):
+    """Every model on one task cell, the three clocks side by side.
+
+    `plot_latency` with the model on the x axis, one row per preset/task cell.
+    The y top of a column is set once, from the tallest bar with its whisker in
+    any row: `_headroom` per row would multiply the shared limit once per row and
+    shrink every bar below the first.
+    """
+    cells = _cells_of(models)
+    figure, axes = _grid([cell_label(cell) for cell in cells], len(LATENCY_SPECS),
+                         17.5, 3.6)
+    peaks = {}
+    for row, cell in enumerate(cells):
+        panel = _by_cell(models, cell)
+        for column, spec in enumerate(LATENCY_SPECS):
+            _levels, peaks[(row, column)] = _draw_latency_panel(
+                axes[row][column], panel, spec, header=(row == 0), headroom=False,
+                tick=model_label, tick_fontsize=7)
+    for column in range(len(LATENCY_SPECS)):
+        top = max(peaks[(row, column)] for row in range(len(cells)))
+        axes[0][column].set_ylim(0, top * 1.18 if top > 0 else 1)
+    figure.suptitle("all models - latency per scope (one row per task cell)",
+                    fontsize=12)
+    levels = _levels_of_models(models)
+    figure.legend(handles=wording_handles(levels), title="wording",
+                  loc="outside lower center", ncol=len(levels), frameon=False,
+                  fontsize=8, title_fontsize=8)
+    return _save(figure, path, dpi)
+
+
+def plot_energy_by_cell(models, path, dpi=150):
+    """Every model on one task cell, the three energy panels side by side.
+
+    `plot_energy` with the model on the x axis, one row per preset/task cell and
+    a y top per column, set once from the tallest bar of any row - see
+    `plot_latency_by_cell`. Only called for a batch that was measured; a batch
+    without ``gpu_energy_logs/`` never gets the file rather than a page of
+    ``no energy recorded``.
+    """
+    cells = _cells_of(models)
+    figure, axes = _grid([cell_label(cell) for cell in cells], len(ENERGY_SPECS),
+                         17.5, 3.6)
+    peaks = {}
+    for row, cell in enumerate(cells):
+        panel = _by_cell(models, cell)
+        for column, spec in enumerate(ENERGY_SPECS):
+            _levels, peaks[(row, column)] = _draw_energy_panel(
+                axes[row][column], panel, spec, header=(row == 0), headroom=False,
+                tick=model_label, tick_fontsize=7, label_fontsize=6)
+    for column in range(len(ENERGY_SPECS)):
+        top = max(peaks[(row, column)] for row in range(len(cells)))
+        axes[0][column].set_ylim(0, top * 1.18 if top > 0 else 1)
+    figure.suptitle("all models - what an episode costs (one row per task cell)",
+                    fontsize=12)
+    levels = _levels_of_models(models)
+    figure.legend(handles=wording_handles(levels), title="wording",
+                  loc="outside lower center", ncol=len(levels), frameon=False,
+                  fontsize=8, title_fontsize=8)
+    return _save(figure, path, dpi)
+
+
+def plot_tradeoff_by_cell(models, path, dpi=150):
+    """Every model in one plane per task cell: completion rate against wall clock.
+
+    One point per model x wording. x is the cell's mean episode seconds (log
+    scale), y its completion rate - the two numbers the right panel of
+    `plot_tradeoff` joins with a dashed line for a single model. Colour is the
+    wording, the marker shape is the model, so a wording that pushes a model up
+    (more completions) and to the right (more seconds) is visible for all of them
+    in the same plane. Marker size is constant here: it carried the mean LLM calls
+    per cell, and with five models in the plane that would be a second size
+    scale nobody could read.
+    """
+    cells = _cells_of(models)
+    names = list(models)
+    markers = {name: MODEL_MARKERS[index % len(MODEL_MARKERS)]
+               for index, name in enumerate(names)}
+    figure, axes = plt.subplots(1, len(cells), figsize=(5.8 * len(cells), 4.6),
+                                constrained_layout=True, sharey=True, squeeze=False)
+    for column, cell in enumerate(cells):
+        axis = axes[0][column]
+        times = []
+        for name, level_cells in _by_cell(models, cell).items():
+            for level, stats in level_cells.items():
+                if stats["mean_s_episode"] is None or stats["completion_rate"] is None:
+                    continue
+                times.append(stats["mean_s_episode"])
+                axis.scatter(stats["mean_s_episode"], stats["completion_rate"],
+                             marker=markers[name], s=48,
+                             color=LEVEL_COLORS.get(level, "#333333"),
+                             edgecolor="white", linewidth=0.6, zorder=3)
+        axis.set_xscale("log")
+        _plain_ticks(axis, times)
+        axis.set_xlabel("mean episode time (s, log scale)", fontsize=9)
+        axis.set_title(cell_label(cell), fontsize=10)
+        axis.set_ylim(-6, 110)
+        _clean(axis, "completion rate (%)" if column == 0 else None)
+    figure.suptitle("all models - does the better-completing wording also cost "
+                    "more wall clock?", fontsize=12)
+    figure.legend(handles=wording_handles(_levels_of_models(models)), title="wording",
+                  loc="outside lower left", frameon=False, fontsize=8, title_fontsize=8)
+    figure.legend(handles=[Line2D([], [], marker=markers[name], linestyle="",
+                                  markersize=7, color="0.35", label=name)
+                           for name in names],
+                  title="model", loc="outside lower right", frameon=False, fontsize=8,
+                  title_fontsize=8)
+    return _save(figure, path, dpi)
+
+
+def write_combined(models, out_folder, dpi=150, points_field="points_v2", energy=None):
+    """The all-model figures of a batch into one folder; returns the written paths.
+
+    ``models`` is `aggregate`'s ``{model: {cell: {level: stats}}}`` and ``energy``
+    maps a model to its measured run rows (``gpu_logs.episode_rows`` keyed by
+    `instructions.model_folder`); an empty ``energy`` means the batch was not
+    measured with ``gpu_energy_cons.py``, and then no ``energy_by_cell.png`` is
+    written - a page of empty energy panels is not a figure.
+    """
+    os.makedirs(out_folder, exist_ok=True)
+    paths = [
+        plot_overview(models, os.path.join(out_folder, "overview_by_model.png"),
+                      dpi=dpi, points_field=points_field, energy=energy),
+        plot_completion_by_cell(models,
+                                os.path.join(out_folder, "completion_by_cell.png"),
+                                dpi=dpi, points_field=points_field),
+        plot_latency_by_cell(models, os.path.join(out_folder, "latency_by_cell.png"),
+                             dpi=dpi),
+        plot_tradeoff_by_cell(models, os.path.join(out_folder, "tradeoff_by_cell.png"),
+                              dpi=dpi),
+    ]
+    if energy:
+        # `plot_energy_by_cell` wants the same shape `aggregate` gives, so the run
+        # rows are binned into cells first - `energy_cells` is that binning.
+        measured = OrderedDict((model, energy_cells(rows))
+                               for model, rows in energy.items() if rows)
+        paths.append(plot_energy_by_cell(
+            measured, os.path.join(out_folder, "energy_by_cell.png"), dpi=dpi))
+    return paths
+
+
 #: Columns of ``latency_completion.csv`` - the aggregated numbers behind the bars.
 AGGREGATE_FIELDS = ("model", "preset", "task", "level", "episodes", "played", "errors",
                     "completed", "completion_rate", "mean_points", "mean_llm_calls",
@@ -891,12 +1391,18 @@ def write_table(path, model, cells):
     return path
 
 
-def write(log_folder, out_folder=None, dpi=150, points_field="points_v2"):
+def write(log_folder, out_folder=None, dpi=150, points_field="points_v2",
+          combined=True, combined_folder=None):
     """Every figure and the table of a batch folder; returns the written paths.
 
     The figures are per model (a batch may hold several), written into
     ``<log_folder>/figures`` unless ``out_folder`` says otherwise, and named after
     the sanitised model id so two models never overwrite each other.
+
+    ``combined`` also writes the all-model figures into
+    ``<log_folder>/combined_figures`` - a sibling of the per-model folder, so
+    ``--out-folder`` moves it too - or into ``combined_folder`` when that is
+    given; `write_combined` says what is drawn there.
 
     ``points_field`` picks the score the score panels show: ``points_v2`` - the
     bounded, completion-first score - by default, or ``points_gained`` for the sim's
@@ -981,6 +1487,23 @@ def write(log_folder, out_folder=None, dpi=150, points_field="points_v2"):
     print(f"figures: {out_folder}")
     for path in paths:
         print(f"  {os.path.basename(path)}")
+    if combined:
+        # The same numbers with the models on the x axis: a sibling folder of the
+        # per-model one, so a batch that was re-plotted elsewhere keeps its pairs.
+        combined_folder = os.path.abspath(
+            combined_folder or os.path.join(os.path.dirname(out_folder), COMBINED_FOLDER))
+        energy = OrderedDict(
+            (model, measured[instructions.model_folder(model)])
+            for model in models if instructions.model_folder(model) in measured)
+        combined_paths = write_combined(models, combined_folder, dpi=dpi,
+                                        points_field=points_field, energy=energy)
+        print(f"combined figures: {combined_folder}")
+        for path in combined_paths:
+            print(f"  {os.path.basename(path)}")
+    else:
+        combined_paths = []
+    for path in combined_paths:
+        paths.append(path)
     return paths
 
 
@@ -992,6 +1515,8 @@ def main(argv=None):
     batch folder of this repository is used, so a bare ``python plots.py``
     redraws the figures of ``experiments/instruction_catalogue`` with the v2 score;
     ``--points-field points_gained`` redraws them with the sim's v1 reward instead.
+    The per-model figures go to ``figures/`` and the all-model ones to
+    ``combined_figures/`` next to it (``--no-combined`` skips the second set).
     """
     parser = argparse.ArgumentParser(
         prog="plots.py",
@@ -1003,6 +1528,13 @@ def main(argv=None):
                              "(default: <repo>/experiments/instruction_catalogue)")
     parser.add_argument("--out-folder", default=None,
                         help="where the PNGs/CSV go (default: <log-folder>/figures)")
+    parser.add_argument("--combined-folder", default=None,
+                        help="where the all-model PNGs go (default: a "
+                             "combined_figures folder next to the per-model one, "
+                             "i.e. <log-folder>/combined_figures)")
+    parser.add_argument("--no-combined", action="store_true",
+                        help="skip the all-model figures and write the per-model "
+                             "ones only")
     parser.add_argument("--dpi", type=int, default=150, help="PNG resolution")
     parser.add_argument("--points-field", default="points_v2",
                         choices=("points_gained", "points_v2"),
@@ -1011,8 +1543,9 @@ def main(argv=None):
                              "points_gained (the sim's live v1 reward). A batch with "
                              "no points_v2 at all falls back to points_gained")
     args = parser.parse_args(argv)
-    return 0 if write(args.log_folder, args.out_folder, args.dpi,
-                      args.points_field) else 1
+    return 0 if write(args.log_folder, args.out_folder, args.dpi, args.points_field,
+                      combined=not args.no_combined,
+                      combined_folder=args.combined_folder) else 1
 
 
 def level_order(present):
@@ -1031,6 +1564,11 @@ def cell_label(cell):
     """``plant + water (easy)`` - the axis tick of one preset/task pair."""
     preset, task = cell
     return f"{TASK_SHORT.get(task, task)} ({preset})"
+
+
+def model_label(model):
+    """The axis tick of a model in the combined figures: its id, as recorded."""
+    return model
 
 
 #: One letter per task group, for the annotation of the trade-off panel.
