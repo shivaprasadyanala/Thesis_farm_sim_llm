@@ -66,6 +66,22 @@ PARAMS = {
     "qty": "5",               # kg to sell
 }
 
+# Scope tasks: the same request, three sentence forms - one dimension per level.
+#
+#   direct    imperative request, the reader is the agent
+#             "Till plot 3."
+#   indirect  deontic request about the target, the task's own action verb, no
+#             negation  "Plot 3 needs to be tilled."
+#   implicit  declarative description of the state that is missing: no deontic
+#             modal and no action verb, so the goal has to be inferred
+#             "The soil in plot 3 has not been broken up yet."
+#
+# Every level names the target explicitly (the plot, or the silo with its crop
+# and quantity) and nothing else varies: `indirect` adds a deontic modal to the
+# action verb, `implicit` swaps the request for a fact. All three levels carry
+# the same three phrasings per group, and `farm_agent.levels.format_prompt`
+# capitalises a sentence after its placeholders are filled in, so a template may
+# open with one. `test_instruction_levels.py` asserts each of these invariants.
 scope_tasks = [
     {
         "plant_single_plot_task": {
@@ -77,12 +93,12 @@ scope_tasks = [
             "indirect": [
                 "{plot_a} should have {crop} planted in it.",
                 "A {crop} crop needs to be planted in {plot_a}.",
-                "{plot_a} is meant to receive a planting of {crop}.",
+                "{plot_a} is to be planted with {crop}.",
             ],
             "implicit": [
-                "{plot_a} ought to be home to a {crop} crop.",
-                "It would be good for {plot_a} to have a {crop} crop in the ground.",
-                "{plot_a} should not be left without a {crop} crop.",
+                "{plot_a} has no {crop} in the ground yet.",
+                "The ground in {plot_a} is still bare of {crop}.",
+                "{crop} is not growing in {plot_a} yet.",
             ],
         }
     },
@@ -96,12 +112,12 @@ scope_tasks = [
             "indirect": [
                 "{plot_a} and {plot_b} should each have {crop} planted in them.",
                 "A {crop} crop needs to be planted in each of {plot_a} and {plot_b}.",
-                "Plantings of {crop} are needed in {plot_a} and {plot_b}.",
+                "{plot_a} and {plot_b} are each to be planted with {crop}.",
             ],
             "implicit": [
-                "{plot_a} and {plot_b} ought to be home to {crop}.",
-                "It would be good for {plot_a} and {plot_b} to have {crop} in the ground.",
-                "Neither {plot_a} nor {plot_b} should be left without {crop}.",
+                "Neither {plot_a} nor {plot_b} has any {crop} in the ground yet.",
+                "{plot_a} and {plot_b} are both still bare of {crop}.",
+                "There is no {crop} growing in {plot_a} or {plot_b} yet.",
             ],
         }
     },
@@ -118,9 +134,9 @@ scope_tasks = [
                 "Tilling is needed on {plot_a}.",
             ],
             "implicit": [
-                "{plot_a} ought to have its soil turned.",
-                "The ground in {plot_a} should be broken up.",
-                "{plot_a} should not be left untilled.",
+                "The soil in {plot_a} has not been broken up yet.",
+                "The ground in {plot_a} is still unbroken.",
+                "The soil in {plot_a} is still in its original, compacted state.",
             ],
         }
     },
@@ -133,13 +149,13 @@ scope_tasks = [
             ],
             "indirect": [
                 "{plot_a} needs to be watered.",
-                "{plot_a} should receive water.",
-                "Water is needed on {plot_a}.",
+                "The soil in {plot_a} should be watered.",
+                "Watering is needed on {plot_a}.",
             ],
             "implicit": [
-                "{plot_a} should not go without a drink.",
-                "{plot_a} ought to get the water it is missing.",
-                "A drink for {plot_a} is overdue.",
+                "The soil in {plot_a} is still dry.",
+                "{plot_a} is parched.",
+                "The earth in {plot_a} is dry and cracked.",
             ],
         }
     },
@@ -152,13 +168,13 @@ scope_tasks = [
             ],
             "indirect": [
                 "The crop in {plot_a} should be harvested.",
-                "{plot_a} has a crop that needs to be brought in.",
-                "The harvest from {plot_a} is due to be collected.",
+                "The {crop} in {plot_a} needs to be harvested.",
+                "Harvesting is needed on {plot_a}.",
             ],
             "implicit": [
-                "The crop in {plot_a} ought to come in from the field.",
-                "{plot_a} should not be left holding a ripe crop.",
-                "The produce in {plot_a} ought to be gathered.",
+                "The {crop} in {plot_a} is ripe and still standing in the ground.",
+                "{plot_a} is still holding a fully grown {crop} crop.",
+                "The {crop} in {plot_a} has reached full size and is still in the field.",
             ],
         }
     },
@@ -171,13 +187,13 @@ scope_tasks = [
             ],
             "indirect": [
                 "{qty} kg of {crop} from the silo should be sold.",
-                "The silo's {crop} needs to be sold, {qty} kg of it.",
-                "A sale of {qty} kg of {crop} from the silo is needed.",
+                "{qty} kg of the silo's {crop} needs to be sold.",
+                "Selling {qty} kg of {crop} from the silo is needed.",
             ],
             "implicit": [
-                "The farm's cash balance should reflect {qty} kg of {crop} having left the silo.",
-		        "There should be {qty} kg less {crop} in the silo, with the proceeds added to the farm's funds.",
-		        "{qty} kg of {crop} should have been moved out of the silo in exchange for money.",
+                "{qty} kg of {crop} is still sitting in the silo.",
+                "The silo still holds {qty} kg of {crop}.",
+                "None of the {qty} kg of {crop} has left the silo yet.",
             ],
         }
     },
@@ -189,14 +205,14 @@ scope_tasks = [
                 "Inspect {plot_a} and report whether it needs watering.",
             ],
             "indirect": [
-                "It should be established whether {plot_a} needs water.",
-                "A report is needed on whether {plot_a} is too dry.",
-                "Someone needs to find out whether {plot_a} requires watering.",
+                "{plot_a} needs to be inspected to see whether it needs water.",
+                "The soil moisture of {plot_a} should be inspected to see whether it is dry.",
+                "Inspecting {plot_a} is needed to tell whether it needs watering.",
             ],
             "implicit": [
-                "It would be useful to know whether {plot_a} is thirsty.",
-                "Whether {plot_a} is running dry is something to be found out ",
-                "The state of {plot_a}'s moisture is a question that deserves an answer.",
+                "Whether {plot_a} is dry is not known yet.",
+                "Nobody has yet established whether {plot_a} is dry.",
+                "The moisture level in {plot_a} is still uncertain.",
             ],
         }
     },

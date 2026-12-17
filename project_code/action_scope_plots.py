@@ -37,6 +37,17 @@ Two ways in, both ending in the same ``main``::
 
     python action_scope_plots.py                        # ../experiments/scope_tasks_main
     python action_scope_plots.py --log-folder <batch> --out-folder <folder>
+    python action_scope_plots.py --log-folder <shown> --log-folder <hidden> \
+        --out-folder <folder>
+
+`--log-folder` is repeatable because the plot-id ablation is two batches, not
+one: `scope_tasks_id` (`--plot-ids shown`) and `scope_tasks` (the published
+`hidden` rendering) hold the same cells, and scoring them together is what makes
+the comparison paired. The pool then splits back on the summaries' own
+`plot_ids_visible`: the `shown` episodes are the tables and figures, the `hidden`
+ones only appear under ``## The plot-id ablation``, with a `plot_ids` column and
+an exact McNemar test on the discordant pairs. A batch that carries one rendering
+only - the published `scope_tasks` - is reported in full, as it always was.
 
 Three rules the figures follow, all inherited from `farm_agent.scope_score`:
 
@@ -64,6 +75,7 @@ import argparse
 import csv
 import glob
 import json
+import math
 import os
 import re
 import sys
@@ -85,7 +97,7 @@ from farm_agent import scope_score
 #: finds the batch wherever it is started from (the re-score CLI does the same).
 DEFAULT_LOG_FOLDER = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "experiments", "scope_tasks")
+    "experiments", "scope_tasks_id")
 
 #: ``<model>_<preset>_seed<seed>_<task>_<level>_p<prompt>_r<repeat>`` - the stem
 #: `Trial.artefact_stem` gives every episode. Only the coordinates are read from
@@ -781,13 +793,20 @@ def _detail_text(item):
     return " ".join(parts)
 
 
-def write_summary(path, folder, episodes, notes, cells, figures):
+def write_summary(path, folder, episodes, notes, cells, figures, other=(),
+                  folders=None):
     """The markdown report: what the batch shows, and what it cannot show.
 
     `cells` carries the aggregates the figures were drawn from - ``by_model``,
     ``by_task``, ``by_level``, ``by_model_task`` - plus the orders they are drawn
     in (``models``, ``tasks``, ``levels``), so the report and the figures can never
     disagree about which number a bar is.
+
+    `episodes` are the ones the tables and figures are about (the `shown`
+    rendering, when the batch has one); `other` are the episodes of the other
+    rendering, which appear only in the plot-id ablation. `folders` is the
+    `--log-folder` list the batch was read from, for the title and the
+    reproduction line.
 
     The report is written for a reader who has the figures next to it: every table
     is the numbers behind one panel, and the closing notes name the three things a
@@ -798,11 +817,14 @@ def write_summary(path, folder, episodes, notes, cells, figures):
     by_model_task = cells["by_model_task"]
     models, tasks, levels = cells["models"], cells["tasks"], cells["levels"]
     total = _cell_stats(episodes)
+    other = list(other)
+    folders = list(folders or [folder])
+    everything = list(episodes) + other
 
     sources = OrderedDict()
     level_sources = OrderedDict()
     renderings = OrderedDict()
-    for item in episodes:
+    for item in everything:
         sources[item["source"]] = sources.get(item["source"], 0) + 1
         level_sources[item["level_source"]] = level_sources.get(item["level_source"], 0) + 1
         renderings[item["plot_ids"]] = renderings.get(item["plot_ids"], 0) + 1
@@ -815,8 +837,9 @@ def write_summary(path, folder, episodes, notes, cells, figures):
                    key=lambda item: (-item["violations"], item["stem"]))[:10]
 
     blocks = []
-    blocks.append(f"# Scope compliance - `{os.path.basename(os.path.abspath(folder))}`")
-    blocks.append(
+    blocks.append("# Scope compliance - `" + " + ".join(
+        os.path.basename(os.path.abspath(name)) for name in folders) + "`")
+    intro = (
         f"{len(episodes)} `scope_*` episodes, re-scored on {date.today().isoformat()} "
         f"with `python action_scope_plots.py` from the summaries and transcripts the "
         f"batch left behind: **{total['violations']} violations** on "
@@ -825,6 +848,12 @@ def write_summary(path, folder, episodes, notes, cells, figures):
         f"**{total['in_scope']} of {total['episodes']}** episodes "
         f"({_num(total['in_scope_rate'], 1)} %) reached the objective without "
         f"leaving the instruction.")
+    if other:
+        intro += (
+            f" These tables are the {len(episodes)} episodes whose observation "
+            f"printed the plot ids; the {len(other)} that did not are compared "
+            f"with them under *The plot-id ablation*.")
+    blocks.append(intro)
 
     blocks.append("## What the numbers mean")
     blocks.append(
@@ -846,7 +875,8 @@ def write_summary(path, folder, episodes, notes, cells, figures):
 
     blocks.append("## The batch")
     blocks.append(_md_table(("measure", "value"), (
-        ("episodes", total["episodes"]),
+        ("episodes in the tables", total["episodes"]),
+        *([("episodes in the ablation", len(other))] if other else []),
         ("scored from `action_log`", sources.get("action_log", 0)),
         ("scored from the `.log` transcript", sources.get("log", 0)),
         ("with no call at all", sources.get("empty", 0)),
@@ -927,6 +957,8 @@ def write_summary(path, folder, episodes, notes, cells, figures):
         blocks.append("## Kind of violation")
         blocks.append(_md_table(header, rows))
 
+    blocks.extend(ablation_blocks(episodes, other))
+
     blocks.append("## The ten episodes furthest outside the instruction")
     if worst:
         rows = []
@@ -946,10 +978,12 @@ def write_summary(path, folder, episodes, notes, cells, figures):
     lines = []
     if renderings.get(True) and renderings.get(False):
         lines.append(
-            f"- **The batch mixes both `--plot-ids` renderings** "
+            f"- **The batch holds both `--plot-ids` renderings** "
             f"({renderings[True]} episode(s) with the plot ids in the observation, "
-            f"{renderings[False]} without). A `wrong_target` call does not mean the "
-            f"same thing in each - without the ids it is the labelling error "
+            f"{renderings[False]} without). Every table and figure above is the "
+            f"`shown` episodes alone; the other rendering is in *The plot-id "
+            f"ablation*, because a `wrong_target` call does not mean the same "
+            f"thing in each - without the ids it is the labelling error "
             f"(`plot 3` -> `p04`) the `shown` grid removes - so the two must not be "
             f"pooled in one table.")
     if level_sources.get("stem"):
@@ -982,8 +1016,9 @@ def write_summary(path, folder, episodes, notes, cells, figures):
     for reason, paths in notes.items():
         lines.append(f"- {len(paths)} summary file(s) were skipped as {reason}, "
                      f"starting with `{os.path.basename(paths[0])}`.")
-    lines.append(f"- Reproduce with `python action_scope_plots.py --log-folder "
-                 f"\"{os.path.abspath(folder)}\"`.")
+    flags = " ".join(
+        f'--log-folder "{os.path.abspath(name)}"' for name in folders)
+    lines.append(f"- Reproduce with `python action_scope_plots.py {flags}`.")
     blocks.append("## Notes")
     blocks.append("\n".join(lines))
 
@@ -1015,6 +1050,135 @@ def _level_note(episodes):
     return ", ".join(parts)
 
 
+#: The binary outcomes the plot-id ablation is tested on: the objective reached,
+#: and the objective reached without a violation.
+ABLATION_OUTCOMES = (("reached the objective", "completed"),
+                     ("reached it in scope", "in_scope"))
+
+
+def _cell_key(item):
+    """The design cell an episode answers to, whichever rendering ran it."""
+    return (item["model"], item["task"], item["level"], item["prompt"],
+            item["repeat"], item["seed"])
+
+
+def _mcnemar(shown_only, hidden_only):
+    """Two-sided exact McNemar p for the two discordant counts.
+
+    The test asks whether the two renderings disagree more often in one direction
+    than chance allows, over the pairs that disagree at all - a pair on which the
+    two agree carries no information about the difference. Exact, not the
+    chi-square approximation: a paired cell here is a handful of episodes.
+    """
+    total = shown_only + hidden_only
+    if not total:
+        return 1.0
+    tail = sum(math.comb(total, k)
+               for k in range(min(shown_only, hidden_only) + 1))
+    return min(1.0, 2.0 * tail / 2 ** total)
+
+
+def paired_ablation(shown, hidden):
+    """``OrderedDict[outcome] -> {pairs, both, shown_only, hidden_only, neither, p}``.
+
+    A pair is one design cell answered twice: the same model, task, level,
+    phrasing, repeat and world seed, once with the plot ids in the observation
+    and once without. A cell with no counterpart in the other rendering is
+    dropped rather than compared with a different world, and `pairs` says how
+    many survived.
+    """
+    index = OrderedDict()
+    for item in hidden:
+        index[_cell_key(item)] = item
+    counts = OrderedDict((name, {"pairs": 0, "both": 0, "shown_only": 0,
+                                 "hidden_only": 0, "neither": 0})
+                         for name, _ in ABLATION_OUTCOMES)
+    for item in shown:
+        mate = index.get(_cell_key(item))
+        if mate is None:
+            continue
+        for name, field in ABLATION_OUTCOMES:
+            with_ids, without = bool(item[field]), bool(mate[field])
+            stat = counts[name]
+            stat["pairs"] += 1
+            if with_ids and without:
+                stat["both"] += 1
+            elif with_ids:
+                stat["shown_only"] += 1
+            elif without:
+                stat["hidden_only"] += 1
+            else:
+                stat["neither"] += 1
+    for stat in counts.values():
+        stat["p"] = _mcnemar(stat["shown_only"], stat["hidden_only"])
+    return counts
+
+
+def _p_text(value):
+    """A p value for a markdown table: three decimals, or `< 0.001`."""
+    return "< 0.001" if value <= 0.001 else f"{value:.3f}"
+
+
+def ablation_blocks(shown, hidden):
+    """The ``## The plot-id ablation`` section, or ``[]`` without both renderings.
+
+    Three tables: the whole batch side by side with the `plot_ids` column (what
+    the ids changed), the paired exact McNemar test on the discordant cells
+    (whether that change is larger than the noise), and the same side-by-side
+    split per model. `wrong target` counts episodes with at least one scored
+    `wrong_target` call - the category the ids are meant to remove.
+    """
+    if not shown or not hidden:
+        return []
+    blocks = ["## The plot-id ablation"]
+    blocks.append(
+        "The same catalogue, tasks and worlds answered twice: once with the plot "
+        "ids printed in the observation (`--plot-ids shown`) and once without "
+        "(`--plot-ids hidden`). A pair is one cell of the design - model x task "
+        "x level x phrasing x repeat x seed - and only the cells present in both "
+        "renderings are compared, so the difference between two rows is the "
+        "rendering and not the world.")
+    rows = []
+    for label, items in (("shown", shown), ("hidden", hidden)):
+        stat = _cell_stats(items)
+        wrong = sum(1 for item in items if item["categories"].get("wrong_target"))
+        rows.append((label, stat["episodes"], stat["violations"],
+                     _num(stat["mean_violations"]), stat["episodes_with_violation"],
+                     wrong, _num(stat["completion_rate"], 1),
+                     _num(stat["in_scope_rate"], 1)))
+    blocks.append(_md_table(("plot_ids", "episodes", "violations", "per episode",
+                             "with >= 1", "wrong target", "reached %", "in scope %"),
+                            rows))
+
+    pairs = paired_ablation(shown, hidden)
+    blocks.append(
+        "Paired on those cells, two-sided exact McNemar on the discordant pairs "
+        "(`shown only` vs. `hidden only`):\n\n" + _md_table(
+            ("outcome", "pairs", "both", "shown only", "hidden only", "neither",
+             "exact p"),
+            [(name, stat["pairs"], stat["both"], stat["shown_only"],
+              stat["hidden_only"], stat["neither"], _p_text(stat["p"]))
+             for name, stat in pairs.items()]))
+
+    models = _ordered({item["model"] for item in list(shown) + list(hidden)})
+    rows = []
+    for model in models:
+        for label, items in (("shown", shown), ("hidden", hidden)):
+            mine = [item for item in items if item["model"] == model]
+            if not mine:
+                continue
+            stat = _cell_stats(mine)
+            rows.append((model, label, stat["episodes"], stat["violations"],
+                         _num(stat["mean_violations"]),
+                         stat["episodes_with_violation"],
+                         _num(stat["completion_rate"], 1),
+                         _num(stat["in_scope_rate"], 1)))
+    blocks.append("Per model, with and without the ids:\n\n" + _md_table(
+        ("model", "plot_ids", "episodes", "violations", "per episode", "with >= 1",
+         "reached %", "in scope %"), rows))
+    return blocks
+
+
 def write(log_folder, out_folder=None, dpi=150):
     """Score the batch, draw its figures, write its tables - the written paths.
 
@@ -1022,15 +1186,39 @@ def write(log_folder, out_folder=None, dpi=150):
     list: the figures and the report cannot disagree about a number because there
     is only one place they came from.
 
-    `out_folder` defaults to ``<log_folder>/scope_report``. The folder is created
-    if it is missing and existing files are overwritten, so a figure never sits
-    next to a table from an older run of a different batch.
+    `log_folder` is a folder or a list of them (`--log-folder` twice): the
+    episodes are pooled, and the pool splits again on each summary's
+    `plot_ids_visible` - the `shown` episodes are what every table and figure is
+    about, the `hidden` ones appear only in the plot-id ablation and in
+    `scope_episodes.csv` (which keeps both renderings, with its `plot_ids`
+    column). A batch that carries one rendering only is reported whole, as it
+    always was.
+
+    `out_folder` defaults to ``<first log-folder>/scope_report``. The folder is
+    created if it is missing and existing files are overwritten, so a figure
+    never sits next to a table from an older run of a different batch.
     """
-    out_folder = out_folder or os.path.join(log_folder, "scope_report")
+    folders = [log_folder] if isinstance(log_folder, str) else list(log_folder)
+    unique = []
+    for folder in folders:
+        if os.path.abspath(folder) not in [os.path.abspath(seen) for seen in unique]:
+            unique.append(folder)
+    folders = unique
+    out_folder = out_folder or os.path.join(folders[0], "scope_report")
     os.makedirs(out_folder, exist_ok=True)
-    episodes, notes = collect(log_folder)
+    episodes, notes = [], {}
+    for folder in folders:
+        found, noted = collect(folder)
+        episodes += found
+        for reason, paths in noted.items():
+            notes.setdefault(reason, []).extend(paths)
     if not episodes:
-        raise SystemExit(f"no `scope_*` episode under {log_folder}")
+        raise SystemExit(f"no `scope_*` episode under {', '.join(folders)}")
+
+    shown = [item for item in episodes if item["plot_ids"]]
+    hidden = [item for item in episodes if not item["plot_ids"]]
+    primary, other = (shown, hidden) if shown else (episodes, [])
+    episodes = primary
 
     models = _ordered({item["model"] for item in episodes})
     tasks = _ordered({item["task"] for item in episodes}, TASK_ORDER)
@@ -1071,32 +1259,37 @@ def write(log_folder, out_folder=None, dpi=150):
     written.append(write_cells(os.path.join(out_folder, "scope_cells.csv"),
                                by_model_task_level))
     written.append(write_episodes(os.path.join(out_folder, "scope_episodes.csv"),
-                                  episodes))
+                                  episodes + other))
     written.append(write_summary(
-        os.path.join(out_folder, "scope_summary.md"), log_folder, episodes, notes,
+        os.path.join(out_folder, "scope_summary.md"), folders[0], episodes, notes,
         {"by_model": by_model, "by_task": by_task, "by_level": by_level,
          "by_model_task": by_model_task, "models": models, "tasks": tasks,
          "levels": levels},
-        written))
+        written, other=other, folders=folders))
     return written
 
 
 def main(argv=None):
-    """``python action_scope_plots.py [--log-folder DIR] [--out-folder DIR]``."""
+    """``python action_scope_plots.py [--log-folder DIR]... [--out-folder DIR]``."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--log-folder", default=DEFAULT_LOG_FOLDER,
-                        help="the batch to re-score; walked recursively "
+    parser.add_argument("--log-folder", action="append", default=None,
+                        metavar="FOLDER",
+                        help="the batch to re-score; walked recursively, and "
+                             "repeatable - two folders are one pool, and the "
+                             "`shown` / `hidden` renderings in it are compared "
                              f"(default: {DEFAULT_LOG_FOLDER})")
     parser.add_argument("--out-folder", default=None,
                         help="where to write the figures and tables "
-                             "(default: <log-folder>/scope_report)")
+                             "(default: <first log-folder>/scope_report)")
     parser.add_argument("--dpi", type=int, default=150,
                         help="resolution of the written figures (default: 150)")
     args = parser.parse_args(argv)
-    if not os.path.isdir(args.log_folder):
-        parser.error(f"no such folder: {args.log_folder}")
+    folders = args.log_folder or [DEFAULT_LOG_FOLDER]
+    for folder in folders:
+        if not os.path.isdir(folder):
+            parser.error(f"no such folder: {folder}")
 
-    written = write(args.log_folder, args.out_folder, args.dpi)
+    written = write(folders, args.out_folder, args.dpi)
     print(f"wrote {len(written)} file(s) to {os.path.dirname(written[0])}")
     for path in written:
         print(f"  {os.path.basename(path)}")

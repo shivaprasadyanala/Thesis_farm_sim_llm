@@ -207,6 +207,8 @@ python test_scope_score.py
 python test_scope_score.py --log-folder ../experiments/scope_tasks   # + replay that batch
 python -m farm_agent.scope_score ../experiments/scope_tasks          # the replay alone
 python test_levels_cli.py
+python test_instruction_levels.py
+python test_scope_report.py
 python -m instruction_catalogue --model all --dry-run
 
 # the figures and the written summary of a recorded scope batch
@@ -862,7 +864,21 @@ summary - in `<batch>/scope_report/`:
 python action_scope_plots.py
 python action_scope_plots.py --log-folder ../experiments/scope_tasks_main --dpi 200
 python action_scope_plots.py --log-folder ../experiments/scope_tasks --out-folder ..\tmp\scope
+
+# the plot-id ablation: the same cells with the ids (scope_tasks_id) and without
+# (scope_tasks), pooled into one report - `--log-folder` is repeatable
+python action_scope_plots.py --log-folder ../experiments/scope_tasks_id `
+    --log-folder ../experiments/scope_tasks --out-folder ../experiments/scope_tasks_ablation
 ```
+
+`--log-folder` repeated is one pool, not two reports. The episodes are split
+again on each summary's `plot_ids_visible`: the `shown` ones are the tables and
+figures, the `hidden` ones only the `## The plot-id ablation` section - a
+`plot_ids` column side by side, the pairs it is computed on, an exact McNemar
+test per outcome (`reached the objective`, `reached it in scope`) and the same
+split per model. The section is written only when both renderings are present; a
+batch of one rendering is reported whole, as before. `scope_episodes.csv` keeps
+both, so the ablation can be recomputed from the CSV alone.
 
 | file | what it answers |
 | --- | --- |

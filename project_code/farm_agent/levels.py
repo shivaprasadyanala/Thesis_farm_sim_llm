@@ -2,12 +2,16 @@
 
 `Indirect_instructions.py` is the repository's catalogue of task phrasings: every
 task group is written three times - `direct` ("Till plot 3."), `indirect`
-("Plot 3 needs to be tilled.") and `implicit` ("Plot 3 ought to have its soil
-turned.") - and every level carries several phrasings of the same request. The
-seven `scope_tasks` groups of that file are keyed by the `scope_task` field the
-server publishes (`GET /api/v1/objectives?scope=1`), so a `scope_*` objective
-knows which group of sentences belongs to it; the three `tasks` groups are the
-farm objectives of `sim/systems/objective.js`.
+("Plot 3 needs to be tilled.") and `implicit` ("The soil in plot 3 has not been
+broken up yet.") - and every level carries several phrasings of the same request.
+In the seven `scope_tasks` groups the three levels differ in one thing each: an
+imperative that names the action, the same action verb under a deontic modal
+with the target as its subject and no negation, and a plain statement of the
+state that is missing - no deontic modal and no action verb, so the goal has to
+be inferred while the target stays named. Those groups are keyed by the
+`scope_task` field the server publishes (`GET /api/v1/objectives?scope=1`), so a
+`scope_*` objective knows which group of sentences belongs to it; the three
+`tasks` groups are the farm objectives of `sim/systems/objective.js`.
 
 This module turns those two facts into a run plan: *which* episodes one
 `--levels` / `--repeats` invocation is, and *which sentence* each of them asks
@@ -253,12 +257,22 @@ def template_params(objective_id, overrides=None, catalogue=None):
 
 
 def format_prompt(template, params):
-    """One catalogue template filled in, or a `LevelError` naming what is missing."""
+    """One catalogue template filled in, or a `LevelError` naming what is missing.
+
+    The sentence is capitalised *after* substitution. A template may open with a
+    placeholder - `"{plot_a} needs to be tilled."` - and filling it in would
+    otherwise leave a lowercase sentence ("plot 3 needs to be tilled."), which is
+    a typographic surface cue that separates one level from another without
+    carrying any of the construct. Only the first character can change: the rest
+    of the sentence is passed through exactly as the catalogue wrote it, so a
+    template whose text is already a sentence ("Till {plot_a}.") is untouched.
+    """
     try:
-        return template.format(**params)
+        text = template.format(**params)
     except (KeyError, IndexError) as exc:
         raise LevelError(f"catalogue template {template!r} needs {exc}, which this task "
                          f"does not provide")
+    return text[:1].upper() + text[1:] if text[:1].islower() else text
 
 
 def prompts_for(objective_id, overrides=None, catalogue=None):

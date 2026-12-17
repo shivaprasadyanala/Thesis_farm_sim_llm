@@ -245,7 +245,7 @@ def check_catalogue():
     trial = instructions.Trial(
         model="qwen3:8b", backend="ollama", task="scope_till_only",
         level="implicit", prompt_index=3,
-        prompt="Plot 3 ought to have its soil turned.", repeat=2, seed=2,
+        prompt="The soil in plot 3 has not been broken up yet.", repeat=2, seed=2,
         preset="normal", objective="scope_till_only")
     args = types.SimpleNamespace(
         preset="normal", max_steps=15, llm_timeout=300.0, max_advance_ticks=120,
