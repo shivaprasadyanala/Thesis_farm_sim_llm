@@ -51,6 +51,7 @@ function plotView(world, plot, hidden) {
     tilled: plot.tilled,
     moisture: round(plot.soil.moisture, 3),
     fertility: round(plot.soil.fertility, 3),
+    fertilized: Boolean(plot.fertilized),
     band: soilSystem.moistureBand(plot, def),
     needs_water: crop ? soilSystem.needsWater(plot, def) : plot.soil.moisture < 0.35,
     crop,

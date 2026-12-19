@@ -82,7 +82,23 @@ function sell(world, type, kg, contractId) {
 
   item.kg = round(item.kg - qty, 2);
   if (item.kg <= 0.001) delete world.silo.items[type];
-  if (contract) contract.kg = round(contract.kg - qty, 2);
+
+  // A contract is fulfilled when its last kilogram is delivered; it is clamped to
+  // 0 (over-delivery is allowed and billed at the contract price) and counted
+  // once in `contracts_completed`, which is what `contract_normal` scores.
+  // `refreshContracts` drops `kg === 0` entries on its next sweep. No event line
+  // of its own: `actions.sell` already says "Contract <id> fulfilled." in the
+  // reply and the sale has its `sale` event.
+  let contractDone = false;
+  if (contract) {
+    contract.kg = round(contract.kg - qty, 2);
+    if (contract.kg <= 0.001) {
+      contract.kg = 0;
+      contract.completed_day = world.time.day;
+      world.metrics.contracts_completed = (world.metrics.contracts_completed || 0) + 1;
+      contractDone = true;
+    }
+  }
 
   world.player.money = round(world.player.money + revenue, 2);
   world.metrics.earned = round(world.metrics.earned + revenue, 2);
@@ -94,7 +110,8 @@ function sell(world, type, kg, contractId) {
     revenue,
   });
 
-  return { ok: true, qty, unitPrice: round(unitPrice, 2), revenue, contract: contract ? contract.id : null };
+  return { ok: true, qty, unitPrice: round(unitPrice, 2), revenue,
+           contract: contract ? contract.id : null, contract_completed: contractDone };
 }
 
 function refreshContracts(world) {

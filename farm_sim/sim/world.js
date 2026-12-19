@@ -41,6 +41,9 @@ function makePlots(world, presetConfig) {
         row,
         col,
         tilled: false,
+        // Set by the `fertilize` action and consumed by the next harvest
+        // (`sim/systems/crop.js`): a plot has to be fed again for its next crop.
+        fertilized: false,
         crop: null,
         cleared_tick: 0,
         soil: {
@@ -77,6 +80,12 @@ function createMetrics() {
     objective_completed: 0,
     robot_tiles: 0,
     crops_died: 0,
+    // Counters of the two objectives that need more than `harvests`/`earned`:
+    // `fertilize_normal` (fed plots, and how many of them were harvested) and
+    // `contract_normal` (delivery contracts brought to 0 kg left).
+    plots_fertilized: 0,
+    fertilized_harvests: 0,
+    contracts_completed: 0,
     reward: 0,
   };
 }

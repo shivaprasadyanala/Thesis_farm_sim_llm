@@ -37,8 +37,8 @@ Documented invocation (run from ``project_code``)::
 
     python -m instruction_catalogue --model all --dry-run
     python -m instruction_catalogue --model all --vllm --repeats 3
-    python run_instruction_catalogue.py --model qwen3:8b --tasks harvest_crop_task \
-           --levels indirect,implicit --preset normal --repeats 3
+    python run_instruction_catalogue.py --model qwen3:8b --tasks sell_harvest_task \
+           --levels indirect,implicit --repeats 3
 
 ``python -m`` puts ``project_code`` on ``sys.path``, which is what makes the
 ``farm_agent`` imports of the child process and of this package resolve.

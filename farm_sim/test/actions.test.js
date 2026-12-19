@@ -323,7 +323,11 @@ test('buying seeds needs money', () => {
 });
 
 test('dispatch needs a rover', () => {
+  // Every preset ships at least one rover (`easy` gained one for `rover_easy`),
+  // so the guard is checked on a world without any.
   const sim = freshSim();
+  assert.equal(sim.world.robots.length, 1);
+  sim.world.robots = [];
   const result = sim.act({ type: 'dispatch', task: 'water' });
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'NO_ROBOT');

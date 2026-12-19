@@ -53,6 +53,9 @@ function makeCrop(world, type) {
     disease: null,
     dead: false,
     ready: false,
+    // Set by `robots.waterPlot`: a rover irrigated this crop (the watering can
+    // does not set it). `objective.js` counts it for `rover_easy`.
+    rover_watered: false,
     planted_tick: world.tick,
     planted_day: world.time.day,
     ripe_ticks: 0,
@@ -293,6 +296,14 @@ function harvest(world, plot) {
 
   world.metrics.harvests += 1;
   world.metrics.kg_harvested = round(world.metrics.kg_harvested + kg, 2);
+
+  // A harvest off a fertilised plot is the second half of `fertilize_normal`.
+  // The flag is consumed here, so one fertilising cannot pay for two harvests
+  // and a plot has to be fed again for its next crop.
+  if (plot.fertilized) {
+    plot.fertilized = false;
+    world.metrics.fertilized_harvests += 1;
+  }
 
   pushEvent(world, 'harvest', `Harvested ${kg} kg of ${def.label} (grade ${grade}).`, {
     plot: plot.id,

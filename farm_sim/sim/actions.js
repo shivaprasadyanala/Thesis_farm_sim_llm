@@ -483,11 +483,18 @@ ACTIONS.fertilize = (world, args) => {
   world.player.money = round(world.player.money - cost, 2);
   world.metrics.spent = round(world.metrics.spent + cost, 2);
   plot.soil.fertility = Math.min(1, round(plot.soil.fertility + 0.3, 3));
+  // `plot.fertilized` is the record `fertilize_normal` counts: `crop.harvest`
+  // consumes it, so a second harvest off the same feeding needs a second feeding.
+  // No event line: the three-line event tail of the prompt is a scarce resource
+  // and `fertility`/`fertilized` already travel in the plot state and in the reply.
+  plot.fertilized = true;
+  world.metrics.plots_fertilized = (world.metrics.plots_fertilized || 0) + 1;
   return ok('fertilize', `Fertilised plot ${plot.id}.`, {
     plot: plot.id,
     tile,
     cost,
     fertility: plot.soil.fertility,
+    fertilized: true,
   });
 };
 
@@ -541,9 +548,12 @@ ACTIONS.sell = (world, args) => {
   const requested = Number.isFinite(Number(args.kg)) ? Number(args.kg) : item.kg;
   const result = economy.sell(world, type, requested, args.contract);
   if (!result.ok) throw new ActionError(result.reason, 'Nothing could be sold.', {});
+  const fulfilled = result.contract_completed
+    ? ` Contract ${result.contract} fulfilled.` : '';
   return ok(
     'sell',
-    `Sold ${result.qty} kg of ${type} for $${result.revenue} ($${result.unitPrice}/kg).`,
+    `Sold ${result.qty} kg of ${type} for $${result.revenue} ($${result.unitPrice}/kg).`
+      + fulfilled,
     { ...result, money: world.player.money, silo_kg: round(economy.totalSiloKg(world), 2) },
   );
 };
@@ -593,6 +603,7 @@ function describePlot(world, plot) {
     tilled: plot.tilled,
     moisture: round(plot.soil.moisture, 3),
     fertility: round(plot.soil.fertility, 3),
+    fertilized: Boolean(plot.fertilized),
     band: soilSystem.moistureBand(plot, def),
     needs_water: plot.crop ? soilSystem.needsWater(plot, def) : plot.soil.moisture < 0.35,
     crop: plot.crop

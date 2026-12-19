@@ -1,7 +1,9 @@
 # instruction_catalogue - the prompt-wording batch
 
-Runs `Indirect_instructions.py` (three task groups x `direct/indirect/implicit` x
+Runs `Indirect_instructions.py` (six task groups x `direct/indirect/implicit` x
 three phrasings) as one episode per cell and aggregates the per-episode summaries.
+The groups are read from the file's `new_hard_tasks` list; the older three-group
+`tasks2`/`tasks` lists still load when a file only defines those.
 
 One episode = the *unchanged* single-episode harness
 (`agentic_approach_baseline_farm_sim.py`, i.e. `farm_agent`) as a subprocess. The
@@ -15,9 +17,9 @@ cd project_code
 $env:PORT=3111; npm start          # in ../farm_sim, in another terminal
 
 python -m instruction_catalogue --model all --dry-run     # print the matrix
-python -m instruction_catalogue --smoke                   # 3 scripted episodes, no LLM
+python -m instruction_catalogue --smoke                   # 6 scripted episodes, no LLM
 python -m instruction_catalogue --model qwen3:8b --repeats 3
-python -m instruction_catalogue --vllm --model Qwen/Qwen3.8-27B --tasks harvest_crop_task
+python -m instruction_catalogue --vllm --model Qwen/Qwen3.8-27B --tasks sell_harvest_task
 ```
 
 `python run_instruction_catalogue.py ...` from the same folder runs the same `main`.
@@ -30,7 +32,7 @@ model  ->  task group  ->  level  ->  prompt phrasing  ->  repeat
 
 * `--model` a model id, `all` (the `<backend>:` list of `models.yaml`), or omitted
   for `--vllm`/`--nvidia` (then `config.yaml` decides, as for one episode).
-* `--tasks` default `all` = the catalogue's three groups.
+* `--tasks` default `all` = the catalogue's six groups.
 * `--levels` default `all` = `direct, indirect, implicit`.
 * `--repeats` default 1. Repeat `r` uses seed `--seed + r - 1`, and **all** phrasings
   of one cell share the same repeat seeds - direct/indirect/implicit are compared on
@@ -38,11 +40,22 @@ model  ->  task group  ->  level  ->  prompt phrasing  ->  repeat
 
 Default goal/world per task group (`--preset`/`--objective-map` override):
 
-| task group                  | preset | objective      |
-|-----------------------------|--------|----------------|
-| `plant_crop_water_task`     | easy   | `starter_easy` |
-| `harvest_crop_task`         | normal | `harvest_normal` |
-| `harvest_crop_earn_money_task` | hard | `profit_hard` |
+| task group                    | preset | objective          | deadline / reward |
+|-------------------------------|--------|--------------------|-------------------|
+| `dispatch_rover_water_task`   | easy   | `rover_easy`       | day 8 / $40       |
+| `sell_harvest_task`           | easy   | `sell_easy`        | day 8 / $40       |
+| `fertilize_harvest_task`      | normal | `fertilize_normal` | day 10 / $60      |
+| `contract_delivery_task`      | normal | `contract_normal`  | day 14 / $60      |
+| `no_crop_loss_task`           | hard   | `lossless_hard`    | day 14 / $100     |
+| `clean_profit_task`           | hard   | `clean_hard`       | day 16 / $100     |
+
+Two groups share each preset, so a preset is one world played under two goals.
+The objectives are the ones `sim/systems/objective.js` defines for the groups of
+`new_hard_tasks`; the three they replaced (`starter_easy`, `harvest_normal`,
+`profit_hard`) stay as the presets' default goals. A `DIFFICULTY` dict in the
+catalogue file is cross-checked against this table at load time, so a task moved
+to another difficulty in only one of the two places stops the batch instead of
+running in the wrong world.
 
 Prompts are passed **verbatim** via `--task` (they are data, not prompts to
 rewrite); `--task` only changes the instruction text - the server scores the
@@ -60,7 +73,7 @@ One sub-folder per model, named after the sanitised model id (`/`, `:`, `.` ->
 ```
 <log-folder>/
   Qwen_Qwen3_8-27B/                     <- one folder per model
-    Qwen_Qwen3_8-27B_normal_seed2_harvest_crop_task_direct_p2_r2.log
+    Qwen_Qwen3_8-27B_normal_seed2_fertilize_harvest_task_direct_p2_r2.log
                                                 _summary.json
                                                 _latency.png
                                                 _llm_latency.png
@@ -204,8 +217,11 @@ gross and a missing joule figure is a gap, not a zero.
 `Indirect_instructions.py`:
 
 ```python
-tasks = [{"some_task": {"direct": ["..."], "indirect": ["..."], "implicit": ["..."]}}]
+new_hard_tasks = [{"some_task": {"direct": ["..."], "indirect": ["..."], "implicit": ["..."]}}]
 ```
+
+The list is looked for as `new_hard_tasks` first and then as `tasks2` / `tasks`,
+so the three-group files of the earlier experiments still plot and run.
 
 A new task name needs a goal/world mapping: add it to
 `instructions.TASK_OBJECTIVES`, or pass `--objective-map some_task=<objective id>`

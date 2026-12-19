@@ -177,8 +177,9 @@ The preset and the objective are separable: `POST /api/v1/reset` takes
 `{preset, objective}`, and the Python baseline exposes that as
 `--objective <id>` (`--list-objectives` prints the catalogue). So
 `--preset easy --objective harvest_normal` is the *easy* world - $120, 12 seeds,
-a 200 L tank at 60 %, scripted weather, no pests, weeds, rovers or spoilage -
-scored on "Harvest 3 crops before the end of day 10" (+$60). Any preset accepts
+a 200 L tank at 60 %, scripted weather, no pests, weeds or spoilage, and one
+rover that only works when dispatched - scored on "Harvest 3 crops before the end
+of day 10" (+$60). Any preset accepts
 any id (`GET /api/v1/objectives` lists them), so a run can hold the goal fixed
 while the preset varies the difficulty (or the reverse). An unknown id falls back
 to `starter_easy` server-side, which is why the CLI validates it first.
@@ -369,23 +370,40 @@ log:
   `advance` over a healthy field) is **0**, and so is `water` on already-moist
   soil - the agent pays for those in steps, not in points.
 
-### The three objectives
+### The objectives
 
 The goal is data plus a predicate (`sim/systems/objective.js`), and it is scored
 twice: 50 points through `objective_completed`, and its `reward` in money.
+
+The first three are the presets' defaults; the last six are the goals of the six
+task groups in the instruction catalogue (`project_code/Indirect_instructions.py`
+-> `new_hard_tasks`), one per group, two groups per preset.
 
 | id | text | deadline | reward | `complete()` |
 | --- | --- | --- | --- | --- |
 | `starter_easy` | Plant 2 crops and keep them watered. | day 8 | $40 | `planted >= 2 && watered >= 2` |
 | `harvest_normal` | Harvest 3 crops before the end of day 10. | day 10 | $60 | `harvests >= 3` |
 | `profit_hard` | Earn $150 from sales and harvest 4 crops before day 18. | day 18 | $100 | `earned >= 150 && harvests >= 4` |
+| `rover_easy` | Plant a crop and have a rover water it. | day 8 | $40 | `planted >= 1 && rover_watered >= 1` |
+| `sell_easy` | Harvest a crop and sell it by the end of day 8. | day 8 | $40 | `harvests >= 1 && kg_sold > 0` |
+| `fertilize_normal` | Fertilize two plots and harvest both crops before the end of day 10. | day 10 | $60 | `fertilized_harvests >= 2` |
+| `contract_normal` | Complete one delivery contract by the end of day 14. | day 14 | $60 | `contracts_completed >= 1` |
+| `lossless_hard` | Harvest 3 crops before the end of day 14 without losing any crop. | day 14 | $100 | `harvests >= 3 && crops_died === 0` |
+| `clean_hard` | Earn $100 from sales by the end of day 16 with at most three invalid actions. | day 16 | $100 | `earnings >= 100 && invalid_actions <= 3` |
 
 "Watered" means irrigated **after** planting and still moist - rain alone never
-counts. Completion pays `reward` into `player.money` (not into `earned`, so the
-money bonus is *not* scored a second time), sets `objective_completed = 1` and
-stamps `completed_day`. Missing the deadline sets `is_failed` and ends the
-episode: no fine is subtracted, but the 50 points and the money bonus are gone
-and the agent stops there.
+counts. `rover_watered` counts only plots a **rover** irrigated (`robots.waterPlot`
+sets the flag on the crop, so the watering can never completes `rover_easy`), and
+`fertilized_harvests` counts harvests off a plot that was fertilised since the last
+one (`plot.fertilized` is set by the `fertilize` action and consumed by
+`crop.harvest`), `contracts_completed` counts contracts delivered to 0 kg left
+(`economy.sell`). `crops_died` and `invalid_actions` are constraints rather than
+targets, so they appear in `progress` and assert in `complete()` - a zero target
+would be skipped by `progressFraction`. Completion pays `reward` into
+`player.money` (not into `earned`, so the money bonus is *not* scored a second
+time), sets `objective_completed = 1` and stamps `completed_day`. Missing the
+deadline sets `is_failed` and ends the episode: no fine is subtracted, but the 50
+points and the money bonus are gone and the agent stops there.
 
 ### A worked example
 
@@ -529,6 +547,7 @@ npm test        # node --test test/
 | `water.test.js` | tank ↔ can ↔ soil conservation, capacity, pump, rain |
 | `determinism.test.js` | same seed + same actions ⇒ same digest; `advance(n)` == n ticks; fog; pause |
 | `golden.test.js` | care vs neglect vs drought, rover autonomy, objective win/lose |
+| `objectives.test.js` | the six `new_hard_tasks` goals: the rover flag, the fertilised harvest, the fulfilled contract, the loss and invalid-action constraints |
 | `legacy.test.js` | 25 px view, one-shot plant+water, rejections, no water from nothing |
 | `api.test.js` | boots the real server: client assets, reset, action envelope, advance, legacy routes, pause, 404, SSE |
 

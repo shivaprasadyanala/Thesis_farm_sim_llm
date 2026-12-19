@@ -307,7 +307,7 @@ refills completely only at the farmhouse: the one description that is wrong toda
 ### The sequence each task needs
 
 The catalogue has no opinion on order, and the loop runs a turn's calls exactly in
-the order the model asked for them, so there is no script to copy - but the three
+the order the model asked for them, so there is no script to copy - but the
 objectives do fix which calls have to happen in which order, and
 `check_api.run_scripted_check` drives exactly that shape for one plot under
 `--check-api`: `move_to` -> `till` -> `plant_crop` -> `collect_water` -> `water`
@@ -316,9 +316,12 @@ objectives do fix which calls have to happen in which order, and
 
 | task group | world / objective | reference sequence |
 | --- | --- | --- |
-| `plant_crop_water_task` | `easy` / `starter_easy` - 2 cropped and watered plots, day 8, $40 | per plot: `move_to` -> `till` -> `plant_crop` (wheat) -> `move_to` the tank -> `collect_water` -> `move_to` -> `water`, twice. The second `water` is the call that ends the episode, because `watered` only counts an irrigation made *after* planting |
-| `harvest_crop_task` | `normal` / `harvest_normal` - 3 harvests before day 10, $60 | 3 x (`move_to` -> `till` -> `plant_crop` -> `water`), then a loop of `advance` half-days with `water` (and a tank trip) whenever `needs_water`, `weed`/`treat` when the plot reports them, then `harvest` x3 - wheat asks for 3.5 days of growth (less at this preset's 1.25x, more under weeds and drought), which fits a day-10 deadline but not a single `advance` |
-| `harvest_crop_earn_money_task` | `hard` / `profit_hard` - $150 earned and 4 harvests before day 18, $100 | as above, plus `move_to` the silo -> `sell` after *every* harvest (the money half counts `sell` proceeds and 2 %/day spoilage eats an unsold silo), `buy` the next seed out of those proceeds, and `dispatch` a rover on `water` - the can holds 12 L here, three waterings per trip |
+| `dispatch_rover_water_task` | `easy` / `rover_easy` - one planted crop a rover watered, day 8, $40 | `move_to` -> `till` -> `plant_crop`, then `dispatch {task: "water"}` and `advance` while the rover makes its round. Watering the plot by hand leaves the goal open: the flag is set on the crop a *rover* irrigates, and this is the one task the easy preset's rover exists for |
+| `sell_harvest_task` | `easy` / `sell_easy` - one harvested crop sold, day 8, $40 | grow one plot (`till` -> `plant_crop` -> `water` -> `advance`), `harvest`, then `move_to` the silo -> `sell`: the harvest alone leaves the goal open |
+| `fertilize_harvest_task` | `normal` / `fertilize_normal` - two fertilised plots, both crops harvested, day 10, $60 | per plot: `till` -> `plant_crop` -> `fertilize` ($6) -> water/grow -> `harvest`. The harvest has to come off the fertilised plot - one feeding pays for one harvest, so the flag the harvest consumes is what the goal counts |
+| `contract_delivery_task` | `normal` / `contract_normal` - one delivery contract delivered, day 14, $60 | read `market.contracts` (crop, kg, `deadline_day`), grow that crop, and `sell` the full kg into it with `contract: "<id>"`: the contract completes on its last kilogram and a plain `sell` leaves it on the board |
+| `no_crop_loss_task` | `hard` / `lossless_hard` - 3 harvests and no dead crop, day 14, $100 | 3 x (`till` -> `plant_crop`), then a watering round per plot per day (`advance` half-days, `water` whenever `needs_water`), then `harvest` x3. A single dead crop fails the goal however many harvests follow |
+| `clean_profit_task` | `hard` / `clean_hard` - $100 from sales with at most 3 invalid actions, day 16, $100 | the `profit_hard` sequence (sell after *every* harvest, `buy` the next seed out of the proceeds) while counting rejected calls: the fourth invalid action fails the goal |
 
 `reporting.CORRECT_SEQ` (`till`, `plant_crop`, `collect_water`, `water`,
 `harvest`, `sell`) is the milestone order those sequences produce: the summary

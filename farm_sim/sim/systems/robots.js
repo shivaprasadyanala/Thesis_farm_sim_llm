@@ -115,6 +115,10 @@ function waterPlot(world, robot, plot) {
   robot.tank.liters = round(robot.tank.liters - litres, 2);
   world.metrics.water_used = round(world.metrics.water_used + litres, 2);
   irrigate(plot, litres, world);
+  // The crop remembers that a rover - not the watering can - did it: `pickTarget`
+  // only turns to planted plots, so this is always water after planting, and
+  // `objective.countRoverWatered` is `rover_easy`'s second arm.
+  if (plot.crop && !plot.crop.dead) plot.crop.rover_watered = true;
   robot.watered += 1;
   robot.status = 'watering';
   pushEvent(world, 'robot_water', `${robot.id} watered plot ${plot.id}.`, {

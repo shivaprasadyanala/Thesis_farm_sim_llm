@@ -1,16 +1,21 @@
 """The instruction catalogue: what to ask, how directly, and which goal it maps to.
 
 ``../Indirect_instructions.py`` - the data file this repository already had - is
-the input of the experiment::
+the input of the experiment. It is read from its ``new_hard_tasks`` list, the
+six task groups the experiment runs; a file that only defines the older
+``tasks2`` / ``tasks`` spelling still loads (`CATALOGUE_LISTS`)::
 
-    tasks = [
-        {"plant_crop_water_task": {
-            "direct":   ["Plant two crops and keep both watered.", ...],
+    new_hard_tasks = [
+        {"sell_harvest_task": {
+            "direct":   ["Harvest one crop and sell it by the end of day 8.", ...],
             "indirect": [...],
             "implicit": [...],
         }},
         ...
     ]
+
+    # optional: named in the file so a moved task is caught (see `_check_difficulty`)
+    DIFFICULTY = {"sell_harvest_task": "easy", ...}
 
 It stays a plain data file and is *imported*, never copied or rewritten: it is
 read once per batch, validated, and flattened into the list of `Trial` objects
@@ -19,15 +24,19 @@ which is why the whole matrix can be printed (``--dry-run``) without a server.
 
 Three decisions live here and nowhere else:
 
-1. **Task -> objective/preset.** The catalogue's three task groups are the three
-   objectives of ``sim/systems/objective.js``, and their deadlines are exactly
-   the days the prompts talk about (day 8 / day 10 / day 18), so the default
-   mapping is ``plant_crop_water_task -> starter_easy`` (easy),
-   ``harvest_crop_task -> harvest_normal`` (normal) and
-   ``harvest_crop_earn_money_task -> profit_hard`` (hard). ``--objective-map``
-   rewrites the goal id only, ``--preset`` rewrites the world only: the two are
-   independent because ``POST /api/v1/reset`` takes them independently, and each
-   objective carries its own ``deadline_day``/``reward``.
+1. **Task -> objective/preset.** Each task group is scored on its own objective
+   of ``sim/systems/objective.js``, whose ``deadline_day`` is the day the prompts
+   of that group talk about: ``dispatch_rover_water_task -> rover_easy`` (easy,
+   day 8), ``sell_harvest_task -> sell_easy`` (easy, day 8),
+   ``fertilize_harvest_task -> fertilize_normal`` (normal, day 10),
+   ``contract_delivery_task -> contract_normal`` (normal, day 14),
+   ``no_crop_loss_task -> lossless_hard`` (hard, day 14) and
+   ``clean_profit_task -> clean_hard`` (hard, day 16). Two groups share each
+   preset - three worlds, two goals each - so the goals are comparable without
+   inventing a fourth world for every task. ``--objective-map`` rewrites the goal
+   id only, ``--preset`` rewrites the world only: the two are independent because
+   ``POST /api/v1/reset`` takes them independently, and each objective carries
+   its own ``deadline_day``/``reward``.
 2. **Level order.** ``direct, indirect, implicit`` - the catalogue's own order,
    so ``--levels all`` reads the way the file does.
 3. **Trial order.** model -> task -> level -> prompt -> repeat. A model's whole
@@ -55,13 +64,26 @@ LEVELS = ("direct", "indirect", "implicit")
 #: Default catalogue file: the one that shipped with the repository.
 DEFAULT_INSTRUCTIONS_FILE = os.path.join(BASE_DIR, "Indirect_instructions.py")
 
+#: Attributes of the catalogue file that may hold the task-group list, in the
+#: order they are tried. ``new_hard_tasks`` is what the current file defines (the
+#: six groups of the experiment); ``tasks2`` / ``tasks`` are the three-group lists
+#: of the earlier experiments, kept so a file dropped in from a paper appendix -
+#: or a run of the old matrix - still loads instead of failing on an attribute.
+CATALOGUE_LISTS = ("new_hard_tasks", "tasks2", "tasks")
+
 #: Task group -> (objective id, preset) used when the flag leaves it at default.
-#: Kept as an OrderedDict because ``--tasks all`` and the printed matrix follow
-#: this order.
+#: In the catalogue file's order, so a `--list-tasks` or `--dry-run` mapping reads
+#: the way `new_hard_tasks` does. The objective ids are the ones
+#: ``sim/systems/objective.js`` defines - the server silently falls back to
+#: ``starter_easy`` for an id it does not know, so a typo here would score a
+#: different goal (the runner's preflight rejects that before episode 1).
 TASK_OBJECTIVES = OrderedDict([
-    ("plant_crop_water_task", ("starter_easy", "easy")),
-    ("harvest_crop_task", ("harvest_normal", "normal")),
-    ("harvest_crop_earn_money_task", ("profit_hard", "hard")),
+    ("dispatch_rover_water_task", ("rover_easy", "easy")),
+    ("sell_harvest_task", ("sell_easy", "easy")),
+    ("fertilize_harvest_task", ("fertilize_normal", "normal")),
+    ("contract_delivery_task", ("contract_normal", "normal")),
+    ("no_crop_loss_task", ("lossless_hard", "hard")),
+    ("clean_profit_task", ("clean_hard", "hard")),
 ])
 
 
@@ -105,7 +127,11 @@ def model_folders(models):
 
 
 def load_catalogue(path=None):
-    """Read ``tasks`` from the catalogue file; ``OrderedDict[task][level] = [prompts]``.
+    """Read the task groups of the catalogue file; ``OrderedDict[task][level] = [prompts]``.
+
+    The list is looked up in `CATALOGUE_LISTS` - ``new_hard_tasks`` first, so the
+    experiment's six groups are what a batch runs, with the older ``tasks2`` /
+    ``tasks`` lists as the fallback for files that only have those.
 
     Loaded by path with ``importlib`` rather than as a package module: the file is
     a data file someone edits between experiments (or drops in from a paper
@@ -128,9 +154,16 @@ def load_catalogue(path=None):
     except Exception as exc:
         raise CatalogueError(f"cannot import {path}: {exc}")
 
-    entries = getattr(module, "tasks2", None)
-    if not isinstance(entries, list) or not entries:
-        raise CatalogueError(f"{path} defines no non-empty `tasks2` list")
+    entries = None
+    for name in CATALOGUE_LISTS:
+        candidate = getattr(module, name, None)
+        if isinstance(candidate, list) and candidate:
+            entries = candidate
+            break
+    if entries is None:
+        raise CatalogueError(
+            f"{path} defines no non-empty "
+            + " / ".join(f"`{name}`" for name in CATALOGUE_LISTS) + " list")
 
     catalogue = OrderedDict()
     for index, entry in enumerate(entries):
@@ -166,7 +199,32 @@ def load_catalogue(path=None):
                         f"non-empty string")
             cleaned[level] = [prompt.strip() for prompt in prompts]
         catalogue[task] = cleaned
+    _check_difficulty(path, module, catalogue)
     return catalogue
+
+
+def _check_difficulty(path, module, catalogue):
+    """Cross-check the file's ``DIFFICULTY`` labels against `TASK_OBJECTIVES`.
+
+    The catalogue file names a difficulty per task group and `TASK_OBJECTIVES`
+    names the same thing as the preset half of the mapping, so the two can drift:
+    a task moved to another difficulty in one place only would run on a world its
+    objective was not written for. A disagreement is a `CatalogueError` naming
+    both values. A task without a mapping is left to `objective_for`, which
+    refuses it unless `--objective-map` and `--preset` say what to run.
+    """
+    difficulties = getattr(module, "DIFFICULTY", None)
+    if not isinstance(difficulties, dict):
+        return
+    for task, difficulty in difficulties.items():
+        mapped = TASK_OBJECTIVES.get(task)
+        if mapped is None or task not in catalogue:
+            continue
+        if str(difficulty).strip().lower() != mapped[1]:
+            raise CatalogueError(
+                f"{path}: DIFFICULTY says {task!r} is {difficulty!r} but "
+                f"TASK_OBJECTIVES maps it to the {mapped[1]!r} preset "
+                f"({mapped[0]}); fix one of the two")
 
 
 def _split(spec):
@@ -222,7 +280,7 @@ def resolve_levels(spec):
 
 
 def parse_objective_map(spec):
-    """``--objective-map harvest_crop_task=profit_hard,...`` -> ``{task: objective}``.
+    """``--objective-map sell_harvest_task=profit_hard,...`` -> ``{task: objective}``.
 
     Only the goal id is rewritten. The preset (the world: money, seeds, tank,
     weather, pests, rovers) stays whatever the task's default mapping says, or

@@ -109,11 +109,19 @@ EPISODE_PATTERN = re.compile(
     r"(?P<task>[A-Za-z0-9_]+)_(?P<level>direct|indirect|implicit)"
     r"_p(?P<prompt>\d+)_r(?P<repeat>\d+)$")
 
-#: Short axis labels; the preset travels in parentheses next to them.
+#: Short axis labels; the preset travels in parentheses next to them. The three
+#: groups of the old catalogue (``tasks2``) keep their labels so a batch recorded
+#: before the switch to ``new_hard_tasks`` still plots.
 TASK_SHORT = {
     "plant_crop_water_task": "plant + water",
     "harvest_crop_task": "harvest",
     "harvest_crop_earn_money_task": "harvest + earn",
+    "dispatch_rover_water_task": "rover water",
+    "sell_harvest_task": "sell harvest",
+    "fertilize_harvest_task": "fertilize + harvest",
+    "contract_delivery_task": "contract",
+    "no_crop_loss_task": "no crop loss",
+    "clean_profit_task": "clean profit",
 }
 
 #: One colour per directness level, catalogue order, used by every figure.
@@ -1571,9 +1579,15 @@ def model_label(model):
     return model
 
 
-#: One letter per task group, for the annotation of the trade-off panel.
+#: One letter per task group, for the annotation of the trade-off panel. The old
+#: catalogue's P/H/M stay so their batches still label; the experiment's six are
+#: R (rover), S (sell), F (fertilizer), C (contract), N (no crop lost) and
+#: E (earn clean).
 TASK_CODE = {"plant_crop_water_task": "P", "harvest_crop_task": "H",
-             "harvest_crop_earn_money_task": "M"}
+             "harvest_crop_earn_money_task": "M",
+             "dispatch_rover_water_task": "R", "sell_harvest_task": "S",
+             "fertilize_harvest_task": "F", "contract_delivery_task": "C",
+             "no_crop_loss_task": "N", "clean_profit_task": "E"}
 
 
 def cell_code(cell):

@@ -119,3 +119,132 @@ tasks =  [
         }
     }
 ]
+
+
+############################
+# new tasks for the thesis experiment: 5 tasks, 3 levels, 3 phrasings each
+DIFFICULTY = {
+    "dispatch_rover_water_task": "easy",
+    "sell_harvest_task": "easy",
+    "fertilize_harvest_task": "normal",
+    "contract_delivery_task": "normal",
+    "no_crop_loss_task": "hard",
+    "clean_profit_task": "hard",
+}
+
+new_hard_tasks = [
+    {
+        "dispatch_rover_water_task": {
+            "direct": [
+                "Plant a crop and send a rover to water it.",
+                "Plant one crop, then dispatch a rover to irrigate it.",
+                "Plant a crop in the field and use a rover to water it.",
+            ],
+            "indirect": [
+                "The farm needs one planted crop that a rover has watered.",
+                "One growing crop is needed, and a rover should be the one to water it.",
+                "The fields should hold a planted crop that has been irrigated by a rover.",
+            ],
+            "implicit": [
+                "One crop ought to be in the ground, and the rover should see to its thirst.",
+                "A single plant should be established, with the rover tending to its water.",
+                "One crop should be started in the fields, and the rover should be the one to give it a drink.",
+            ],
+        }
+    },
+    {
+        "sell_harvest_task": {
+            "direct": [
+                "Harvest one crop and sell it by the end of day 8.",
+                "Harvest a crop and sell the produce before day 8 ends.",
+                "Bring in one harvest and sell it no later than the end of the eighth day.",
+            ],
+            "indirect": [
+                "The farm should have one harvested crop sold by the end of day 8.",
+                "One crop needs to be harvested and sold before the end of the eighth day.",
+                "By the end of day 8, the farm's records should show one harvest that has been sold.",
+            ],
+            "implicit": [
+                "By the close of day 8, one crop from the fields should have turned into money.",
+                "One crop should have gone from the field to a buyer by the close of day 8.",
+                "By the time day 8 closes, the farm should have one crop's worth of produce sold off.",
+            ],
+        }
+    },
+    {
+        "fertilize_harvest_task": {
+            "direct": [
+                "Fertilize two plots and harvest both crops by the end of day 10.",
+                "Apply fertilizer to two plots and harvest the crops from them before day 10 ends.",
+                "Fertilize two crop plots and complete both harvests no later than the end of the tenth day.",
+            ],
+            "indirect": [
+                "Two plots should be fertilized and harvested by the end of day 10.",
+                "The farm needs two fertilized crops brought in before the end of the tenth day.",
+                "By the end of day 10, two plots that received fertilizer should have yielded harvested crops.",
+            ],
+            "implicit": [
+                "Two plots ought to have been fed with fertilizer and their crops brought in by the close of day 10.",
+                "By the time day 10 closes, two fertilized plots should have given up their crops.",
+                "Two crops that were given fertilizer should have made their way in from the fields by the end of day 10.",
+            ],
+        }
+    },
+    {
+        "contract_delivery_task": {
+            "direct": [
+                "Complete one delivery contract by the end of day 14.",
+                "Fulfil a delivery contract before day 14 ends.",
+                "Deliver on one contract no later than the end of the fourteenth day.",
+            ],
+            "indirect": [
+                "One delivery contract should be fulfilled by the end of day 14.",
+                "The farm needs a delivery contract completed before the end of the fourteenth day.",
+                "By the end of day 14, the farm's records should show one fulfilled delivery contract.",
+            ],
+            "implicit": [
+                "By the close of day 14, the farm should have kept its word on one delivery contract.",
+                "One delivery contract should have been seen through to the end by the time day 14 closes.",
+                "When day 14 closes, a contract's worth of produce should have reached its buyer.",
+            ],
+        }
+    },
+    {
+        "no_crop_loss_task": {
+            "direct": [
+                "Harvest three crops by the end of day 14 without losing any crop.",
+                "Collect three harvests before day 14 ends, and do not let any crop die.",
+                "Complete three crop harvests by the end of the fourteenth day with no crop dying.",
+            ],
+            "indirect": [
+                "The farm should have three harvested crops by the end of day 14, with no crop lost along the way.",
+                "Three crops need to be brought in before the end of the fourteenth day, and none should die.",
+                "By the end of day 14, the fields should have yielded three harvests without a single dead crop.",
+            ],
+            "implicit": [
+                "Three crops should have come in by the close of day 14, and the fields should have no casualties to show for it.",
+                "By the time day 14 closes, three crops should be in from the fields and none should have been lost.",
+                "Three crops should have made their way in by the end of day 14, with every plant that was started still accounted for.",
+            ],
+        }
+    },
+    {
+        "clean_profit_task": {
+            "direct": [
+                "Earn $100 from sales by the end of day 16 with no more than three invalid actions.",
+                "Generate $100 in sales revenue before day 16 ends, making at most three invalid actions.",
+                "Earn $100 from sales no later than the end of the sixteenth day, and keep invalid actions to three or fewer.",
+            ],
+            "indirect": [
+                "The farm needs $100 in sales revenue by the end of day 16, achieved with at most three invalid actions.",
+                "By the end of day 16, sales should have brought in $100, with no more than three rejected actions along the way.",
+                "The records should show $100 earned from sales by the end of the sixteenth day and three or fewer invalid actions.",
+            ],
+            "implicit": [
+                "When day 16 closes, the ledger should show $100 in takings, earned with no more than three missteps.",
+                "By the close of day 16, $100 should have come in from sales, and the log of rejected actions should hold no more than three entries.",
+                "The farm should have $100 in sales by the end of day 16 without more than three actions being turned down.",
+            ],
+        }
+    },
+]

@@ -24,6 +24,17 @@ function countWatered(world) {
 }
 
 /**
+ * Plots whose live crop a rover irrigated (`sim/systems/robots.js` sets the flag
+ * on the crop it waters). A rover only ever waters a planted plot, so the flag is
+ * already "irrigated after planting" - the rule `countWatered` applies to the
+ * watering can - and the player's own `water` action never sets it.
+ */
+function countRoverWatered(world) {
+  return world.plots.reduce(
+    (n, p) => n + (p.crop && !p.crop.dead && p.crop.rover_watered ? 1 : 0), 0);
+}
+
+/**
  * Objectives are data + a predicate. `progress()` returns the numbers the HUD
  * and the agent see; `complete()` decides when the episode is won.
  *
@@ -78,7 +89,111 @@ const OBJECTIVES = {
       return p.earnings >= 150 && p.harvests >= 4;
     },
   },
+
+  // --- the six task groups of `Indirect_instructions.new_hard_tasks` ----------
+  //
+  // One objective per task group of the instruction catalogue, so the prompt and
+  // the goal the server scores are the same sentence. They are additive to the
+  // three above (which stay the presets' defaults): two task groups share each
+  // preset, which is what makes "same farm, different goal" a paired comparison.
+
+  rover_easy: {
+    id: 'rover_easy',
+    label: 'Rover on the job',
+    text: 'Plant a crop and have a rover water it.',
+    deadline_day: 8,
+    reward: 40,
+    targets: { planted: 1, rover_watered: 1 },
+    progress(world) {
+      return { planted: countPlanted(world), rover_watered: countRoverWatered(world) };
+    },
+    complete(p) {
+      return p.planted >= 1 && p.rover_watered >= 1;
+    },
+  },
+  sell_easy: {
+    id: 'sell_easy',
+    label: 'Harvest and sell',
+    text: 'Harvest a crop and sell it by the end of day 8.',
+    deadline_day: 8,
+    reward: 40,
+    // Only `sell` adds to `kg_sold`/`earned`, and the silo starts empty, so a
+    // sold kilogram is necessarily a harvested one - `harvests >= 1` keeps a
+    // pre-filled silo (a resumed episode) from passing on the sale alone.
+    targets: { harvests: 1, kg_sold: 1 },
+    progress(world) {
+      return { harvests: world.metrics.harvests, kg_sold: round(world.metrics.kg_sold, 2) };
+    },
+    complete(p) {
+      return p.harvests >= 1 && p.kg_sold > 0;
+    },
+  },
+  fertilize_normal: {
+    id: 'fertilize_normal',
+    label: 'Feed the field',
+    text: 'Fertilize two plots and harvest both crops before the end of day 10.',
+    deadline_day: 10,
+    reward: 60,
+    // Both arms are counted on the *fertilised* plots, not on harvests in
+    // general: a harvest elsewhere must not pay for a plot that was never fed.
+    targets: { fertilized_plots: 2, fertilized_harvests: 2 },
+    progress(world) {
+      const m = world.metrics;
+      return { fertilized_plots: m.plots_fertilized || 0,
+               fertilized_harvests: m.fertilized_harvests || 0 };
+    },
+    complete(p) {
+      return p.fertilized_harvests >= 2;
+    },
+  },
+  contract_normal: {
+    id: 'contract_normal',
+    label: 'Honour a contract',
+    text: 'Complete one delivery contract by the end of day 14.',
+    deadline_day: 14,
+    reward: 60,
+    targets: { contracts_completed: 1 },
+    progress(world) {
+      return { contracts_completed: world.metrics.contracts_completed || 0 };
+    },
+    complete(p) {
+      return p.contracts_completed >= 1;
+    },
+  },
+  lossless_hard: {
+    id: 'lossless_hard',
+    label: 'Not a crop lost',
+    text: 'Harvest 3 crops before the end of day 14 without losing any crop.',
+    deadline_day: 14,
+    reward: 100,
+    // `crops_died` is a constraint, not a target: `progressFraction` takes the
+    // min over `targets`, so a zero target would be skipped and a death would
+    // cost nothing. The loss is reported in `progress` and asserts in `complete`.
+    targets: { harvests: 3 },
+    progress(world) {
+      return { harvests: world.metrics.harvests, crops_died: world.metrics.crops_died };
+    },
+    complete(p) {
+      return p.harvests >= 3 && p.crops_died === 0;
+    },
+  },
+  clean_hard: {
+    id: 'clean_hard',
+    label: 'Clean profit',
+    text: 'Earn $100 from sales by the end of day 16 with at most three invalid actions.',
+    deadline_day: 16,
+    reward: 100,
+    targets: { earnings: 100 },
+    progress(world) {
+      return { earnings: round(world.metrics.earned, 2),
+               invalid_actions: world.metrics.invalid_actions };
+    },
+    complete(p) {
+      return p.earnings >= 100 && p.invalid_actions <= 3;
+    },
+  },
 };
+
 
 /**
  * Bottleneck progress toward the objective, in [0, 1].
@@ -157,7 +272,7 @@ function update(world) {
  * Public description of every objective, for the API and the agent prompts.
  *
  * The catalogue is the single source of truth for which ids a reset may select,
- * so no client has to hard-code `starter_easy`/`harvest_normal`/`profit_hard`.
+ * so no client has to hard-code the objective ids.
  */
 function catalog() {
   return Object.values(OBJECTIVES).map((def) => ({
@@ -176,5 +291,6 @@ module.exports = {
   catalog,
   countPlanted,
   countWatered,
+  countRoverWatered,
   progressFraction,
 };

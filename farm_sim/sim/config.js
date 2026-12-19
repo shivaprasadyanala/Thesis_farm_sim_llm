@@ -63,7 +63,10 @@ const PRESETS = {
     pest_risk: 0,
     weed_risk: 0,
     market_volatility: 0,
-    robots: 0,
+    // One rover, and it only works when dispatched (`robots.js` does nothing for
+    // a rover whose task is `idle`), so the easy world stays a two-step farm for
+    // every goal but `rover_easy`, which cannot be completed without one.
+    robots: 1,
     fog_of_war: false,
     growth_speed: 1,
     spoilage: 0,

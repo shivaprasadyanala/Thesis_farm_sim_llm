@@ -60,13 +60,15 @@ EPILOG = """\
 examples:
   python -m instruction_catalogue --model all --dry-run
   python -m instruction_catalogue --model all --repeats 3
-  python -m instruction_catalogue --vllm --model qwen3:8b --preset normal `
-         --tasks harvest_crop_task --levels indirect,implicit --repeats 3
+  python -m instruction_catalogue --vllm --model qwen3:8b `
+         --tasks sell_harvest_task --levels indirect,implicit --repeats 3
   python -m instruction_catalogue --nvidia --model all --tasks all --levels all
   python -m instruction_catalogue --smoke
 
-the catalogue file is input: --instructions-file points at another
-`tasks = [...]` file with the same shape as Indirect_instructions.py
+the catalogue file is input: --instructions-file points at another file with the
+same shape as Indirect_instructions.py - a `new_hard_tasks` list of
+`{task group: {level: [prompt, ...]}}` entries (the older `tasks2`/`tasks`
+spellings load too)
 """
 
 
@@ -89,8 +91,9 @@ def build_parser():
                            "this package)")
     what.add_argument("--instructions-file", type=str,
                       default=instructions.DEFAULT_INSTRUCTIONS_FILE,
-                      help="catalogue file with `tasks = [{group: {level: [prompt]}}]` "
-                           "(default: Indirect_instructions.py in project_code)")
+                      help="catalogue file with `new_hard_tasks = "
+                           "[{group: {level: [prompt]}}]` (default: "
+                           "Indirect_instructions.py in project_code)")
     what.add_argument("--tasks", type=str, default="all",
                       help="`all` or a comma list of task groups of the catalogue")
     what.add_argument("--levels", type=str, default="all",
@@ -109,8 +112,8 @@ def build_parser():
                             "world for every task - the objective keeps its own "
                             "deadline either way")
     world.add_argument("--objective-map", type=str, default="",
-                       help="task=objective overrides, e.g. `harvest_crop_task="
-                            "profit_hard,plant_crop_water_task=harvest_normal` "
+                       help="task=objective overrides, e.g. `sell_harvest_task="
+                            "harvest_normal,no_crop_loss_task=profit_hard` "
                             "(goal only; the preset stays)")
 
     run = parser.add_argument_group("how to run it")

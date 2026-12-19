@@ -235,7 +235,9 @@ test('HTTP API and legacy protocol', async (t) => {
     assert.equal(status, 200);
     assert.deepEqual(
       body.objectives.map((entry) => entry.id),
-      ['starter_easy', 'harvest_normal', 'profit_hard'],
+      ['starter_easy', 'harvest_normal', 'profit_hard',
+       'rover_easy', 'sell_easy', 'fertilize_normal', 'contract_normal',
+       'lossless_hard', 'clean_hard'],
     );
     const harvest = body.objectives.find((entry) => entry.id === 'harvest_normal');
     assert.equal(harvest.deadline_day, 10);
