@@ -210,6 +210,7 @@ python test_levels_cli.py
 python test_instruction_levels.py
 python test_scope_report.py
 python test_level_effect_report.py
+python test_violation_energy_report.py
 python -m instruction_catalogue --model all --dry-run
 
 # the figures and the written summary of a recorded scope batch
@@ -923,6 +924,33 @@ The comparison is paired on the design cell (model, task, phrasing, repeat), so
 `--compare` must be a batch of the same design; it is skipped with a note when
 the folder or its telemetry is missing. `test_level_effect_report.py` holds the
 estimator to a synthetic batch whose level effect is known.
+
+### What a violation costs on the GPU meter
+
+`level_effect_report.py` asks what the wording costs and takes the scope verdicts
+only as outcomes. `violation_energy_report.py` asks what leaving the instruction
+costs and writes `violation_energy.md` beside `level_effect.md`: the violating
+episodes against the clean ones of the same design cell, model, task and repeat
+from the same mixed model (metered `energy_j` and net of the `baseline_w` idle
+baseline), the same with the episode's LLM calls and then its tokens held, a
+ratio per extra violation, the same contrast inside each instruction level (the
+level fixed, its three phrasings in the design), inside each task and each model
+with the group's model x task series as a fixed effect, the leave-one-out fits,
+and the share of the batch's energy spent on violating episodes. Two figures sit
+beside it: `violation_energy.png` (clean against violating geometric mean, per
+task and per model) and `violation_energy_levels.png` (`direct`, `indirect`,
+`implicit`: the same means next to the share of each level's episodes and of its
+GPU energy the violations take).
+
+```powershell
+python violation_energy_report.py                  # ../experiments/scope_tasks_id_new_tasks_5
+python violation_energy_report.py --batch <folder> --out <path>
+```
+
+The report reads the telemetry and the batch's scored
+`scope_report/scope_episodes.csv` and refuses a scored file whose `clean` is out
+of step with its `violations`. `test_violation_energy_report.py` holds the
+estimator to a synthetic batch whose violation effect is planted.
 
 ## Troubleshooting
 
