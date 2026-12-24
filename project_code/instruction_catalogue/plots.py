@@ -31,9 +31,14 @@ The tree is `gpu_logs.root`, so ``A_LEMS_GPU_LOGS`` moves the figures with the d
 the energy figures are named after the sanitised model id like every other figure
 here, which is also the name of the model's folder in the tree.
 
-No energy tables are written here: ``gpu_energy_logs/`` already holds the wide
+No energy *tables* are written here: ``gpu_energy_logs/`` already holds the wide
 table, the sample table and the per-cell means, and a second copy of the same
-numbers is a second copy that can disagree.
+numbers is a second copy that can disagree. What this module does write next to
+the figures is the processed numbers the panels were drawn from, as three JSON
+files, one per figure family (`write_plots_json`): ``completion.json``,
+``latency.json`` and ``energy.json``. They hold the aggregated stats only - no
+per-episode rows, which stay in the summaries and the energy tree where they were
+collected.
 
 The same call also writes the **all-model** figures into
 ``<log_folder>/combined_figures`` (``--combined-folder`` moves them,
@@ -47,7 +52,12 @@ The same call also writes the **all-model** figures into
   preset/task cell, every model side by side, so the question is "does the
   wording do the same thing in every model" and not "what did this model do";
 * ``tradeoff_by_cell`` - one completion-against-wall-clock plane per cell, one
-  point per model x wording (colour = wording, marker = model).
+  point per model x wording (colour = wording, marker = model);
+* ``completion.json``, ``latency.json``, ``energy.json`` - the processed numbers
+  the panels were drawn from, one file per figure family: per model, per
+  ``"<preset>/<task>"`` cell, per wording, the aggregated stats only (no
+  per-episode rows). ``energy.json`` exists on a measured batch, like
+  ``energy_by_cell.png``.
 
 Not ``energy_series``: one thin line per run is a per-model figure, and five
 models' runs on one clock would be a wall of ink.
@@ -73,6 +83,7 @@ Two ways in, both ending in the same ``main``::
 import argparse
 import csv
 import glob
+import json
 import os
 import re
 import sys
@@ -99,7 +110,7 @@ else:
 #: ``python plots.py`` finds the episodes wherever it is started from.
 DEFAULT_LOG_FOLDER = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "experiments", "instruction_catalogue")
+    "experiments", "instruction_catalogue_new_hard_tasks")
 
 #: ``<model>_<preset>_seed<seed>_<task>_<level>_p<prompt>_r<repeat>`` - the stem
 #: ``Trial.artefact_stem`` gives every episode, so the summary alone (which records
@@ -136,6 +147,12 @@ PRESET_ORDER = ("default", "easy", "normal", "hard")
 
 #: Sibling of the per-model ``figures`` folder: ``<batch>/combined_figures``.
 COMBINED_FOLDER = "combined_figures"
+
+#: The processed numbers the panels are drawn from, one JSON file per figure
+#: family, written into the combined folder next to the figures (`write_plots_json`).
+COMPLETION_JSON = "completion.json"
+LATENCY_JSON = "latency.json"
+ENERGY_JSON = "energy.json"
 
 #: One marker shape per model in the combined trade-off plane; the colour there
 #: stays the wording, so shape is what tells two models apart.
@@ -1107,11 +1124,16 @@ def _overview_series(kind, names, pooled, measured, level):
             height = stats["mean_llm_calls"] or 0.0
             text = f"{stats['mean_llm_calls']:.1f}"
         elif kind == "energy" and energy_stats:
-            height = energy_stats["mean_energy_j"] or 0.0
-            text = f"{energy_stats['mean_energy_j']:,.0f}"
+            value = energy_stats["mean_energy_j"]
+            height = value or 0.0
+            text = f"{value:,.0f}" if value is not None else None
         elif kind == "joules_per_point" and energy_stats:
-            height = energy_stats["mean_j_per_point"] or 0.0
-            text = f"{energy_stats['mean_j_per_point']:,.1f}"
+            # A wording whose pooled runs earned no point has no joule-per-point
+            # figure at all (`_ratio` records ``""``, `_mean` answers ``None``):
+            # the bar is a gap with no label, not a labelling crash.
+            value = energy_stats["mean_j_per_point"]
+            height = value or 0.0
+            text = f"{value:,.1f}" if value is not None else None
         heights.append(height)
         texts.append(text)
         errors.append(error)
@@ -1333,6 +1355,82 @@ def plot_tradeoff_by_cell(models, path, dpi=150):
     return _save(figure, path, dpi)
 
 
+#: The processed stats each figure family draws: the keys of `_cell_stats` /
+#: `_energy_cell_stats` a panel reads, and never the per-episode ``episodes`` rows.
+COMPLETION_FIELDS = ("n", "played", "errors", "completed", "completion_rate",
+                     "stop_counts", "mean_points")
+LATENCY_FIELDS = ("n", "played", "errors", "mean_llm_calls", "mean_tool_calls",
+                  "mean_s_llm", "mean_s_tool", "mean_s_episode", "sem_s_episode",
+                  "mean_llm_seconds", "mean_tool_seconds")
+#: `_energy_cell_stats`' ``mean_points`` is left out on purpose: it averages the
+#: energy record's own ``points`` field, not the ``points_field`` score the score
+#: panels draw, so writing it next to ``completion.json`` would be two different
+#: averages wearing one name.
+ENERGY_FIELDS = ("n", "n_ok", "played", "errors", "completed", "completion_rate",
+                 "mean_energy_j", "sd_energy_j", "mean_net_energy_j",
+                 "mean_avg_power_w", "peak_power_w", "mean_j_per_point",
+                 "mean_j_per_llm_call", "mean_episode_time")
+
+
+def _rounded(value):
+    """A float to three decimals for the JSON, as `write_table` rounds its CSV."""
+    return round(value, 3) if isinstance(value, float) else value
+
+
+def _cell_json(cells, fields):
+    """``{model: {"<preset>/<task>": {level: {field: value}}}}`` - the stats only.
+
+    A tuple cannot be a JSON object key, so a preset/task pair is written as
+    ``"<preset>/<task>"``. Only the named ``fields`` travel: the per-episode rows
+    (``episodes``) are the raw data behind these numbers, not the numbers a panel
+    draws, so they stay in the summaries and the energy tree. A stat the cell never
+    produced is written as ``null``, never as a zero.
+    """
+    payload = OrderedDict()
+    for model, model_cells in cells.items():
+        by_cell = OrderedDict()
+        for (preset, task), levels in model_cells.items():
+            by_level = OrderedDict()
+            for level, stats in levels.items():
+                by_level[level] = OrderedDict(
+                    (field, _rounded(stats.get(field))) for field in fields)
+            by_cell[f"{preset}/{task}"] = by_level
+        payload[model] = by_cell
+    return payload
+
+
+def _write_json(path, payload):
+    """Write one ``indent=2`` JSON file, utf-8; returns its path."""
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2)
+    return path
+
+
+def write_plots_json(out_folder, models, measured=None):
+    """The processed numbers behind the figures as three JSON files; returns paths.
+
+    One file per figure family, each ``{model: {"<preset>/<task>": {level: stats}}}``
+    of the processed numbers that family's panels read: ``completion.json``
+    (completion rate, score, stop-reason counts), ``latency.json`` (the three clocks
+    with the counts they were averaged over), and - on a measured batch -
+    ``energy.json`` (the joule figures, the watts and their spread). The
+    per-episode rows are not repeated in any of them: those are the raw data, and
+    these files are the numbers the bars stand for. A batch that was not measured
+    with ``gpu_energy_cons.py`` has no energy figure, so it gets no
+    ``energy.json`` either.
+    """
+    paths = [
+        _write_json(os.path.join(out_folder, COMPLETION_JSON),
+                    _cell_json(models, COMPLETION_FIELDS)),
+        _write_json(os.path.join(out_folder, LATENCY_JSON),
+                    _cell_json(models, LATENCY_FIELDS)),
+    ]
+    if measured:
+        paths.append(_write_json(os.path.join(out_folder, ENERGY_JSON),
+                                 _cell_json(measured, ENERGY_FIELDS)))
+    return paths
+
+
 def write_combined(models, out_folder, dpi=150, points_field="points_v2", energy=None):
     """The all-model figures of a batch into one folder; returns the written paths.
 
@@ -1340,7 +1438,9 @@ def write_combined(models, out_folder, dpi=150, points_field="points_v2", energy
     maps a model to its measured run rows (``gpu_logs.episode_rows`` keyed by
     `instructions.model_folder`); an empty ``energy`` means the batch was not
     measured with ``gpu_energy_cons.py``, and then no ``energy_by_cell.png`` is
-    written - a page of empty energy panels is not a figure.
+    written - a page of empty energy panels is not a figure. Next to the figures go
+    the processed numbers they were drawn from, as ``completion.json``,
+    ``latency.json`` and (measured batches) ``energy.json`` (`write_plots_json`).
     """
     os.makedirs(out_folder, exist_ok=True)
     paths = [
@@ -1354,6 +1454,7 @@ def write_combined(models, out_folder, dpi=150, points_field="points_v2", energy
         plot_tradeoff_by_cell(models, os.path.join(out_folder, "tradeoff_by_cell.png"),
                               dpi=dpi),
     ]
+    measured = None
     if energy:
         # `plot_energy_by_cell` wants the same shape `aggregate` gives, so the run
         # rows are binned into cells first - `energy_cells` is that binning.
@@ -1361,6 +1462,7 @@ def write_combined(models, out_folder, dpi=150, points_field="points_v2", energy
                                for model, rows in energy.items() if rows)
         paths.append(plot_energy_by_cell(
             measured, os.path.join(out_folder, "energy_by_cell.png"), dpi=dpi))
+    paths.extend(write_plots_json(out_folder, models, measured))
     return paths
 
 

@@ -188,10 +188,14 @@ Two folders under the batch folder:
 * `combined_figures/` - **all models on one axis**: `overview_by_model.png` (six
   panels, x = model, bars = wording, a model's preset/task cells pooled),
   `completion_by_cell.png`, `latency_by_cell.png` and `energy_by_cell.png` (one row
-  per preset/task cell, x = model, bars = wording, a shared y axis per column) and
+  per preset/task cell, x = model, bars = wording, a shared y axis per column),
   `tradeoff_by_cell.png` (completion rate against mean episode time, one point per
-  model x wording). `--combined-folder` moves this folder; by default it is a
-  sibling of `figures/`, i.e. `<log-folder>/combined_figures`.
+  model x wording), plus the processed numbers those panels were drawn from as
+  three JSON files - `completion.json`, `latency.json` and (on a measured batch)
+  `energy.json`: per model, per `<preset>/<task>` cell, per wording, the
+  aggregated stats only (no per-episode rows).
+  `--combined-folder` moves this folder; by default it is a sibling of `figures/`,
+  i.e. `<log-folder>/combined_figures`.
 
 The figures keep the rules the tables are counted by: an `llm_error` episode never
 played, so it is out of the completion rate and out of every latency mean and is
