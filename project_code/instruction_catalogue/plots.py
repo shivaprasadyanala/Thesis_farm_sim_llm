@@ -34,9 +34,11 @@ here, which is also the name of the model's folder in the tree.
 No energy *tables* are written here: ``gpu_energy_logs/`` already holds the wide
 table, the sample table and the per-cell means, and a second copy of the same
 numbers is a second copy that can disagree. What this module does write next to
-the figures is the processed numbers the panels were drawn from, as three JSON
-files, one per figure family (`write_plots_json`): ``completion.json``,
-``latency.json`` and ``energy.json``. They hold the aggregated stats only - no
+the figures is the processed numbers the panels were drawn from, as JSON files,
+one per figure family (`write_plots_json`): ``completion.json``,
+``latency.json`` and ``energy.json``, plus two that no panel draws yet - the
+tokens an episode bought (``tokens.json``) and the action trajectory it walked
+(``action_trajectory.json``). They hold the aggregated stats only - no
 per-episode rows, which stay in the summaries and the energy tree where they were
 collected.
 
@@ -57,7 +59,14 @@ The same call also writes the **all-model** figures into
   the panels were drawn from, one file per figure family: per model, per
   ``"<preset>/<task>"`` cell, per wording, the aggregated stats only (no
   per-episode rows). ``energy.json`` exists on a measured batch, like
-  ``energy_by_cell.png``.
+  ``energy_by_cell.png``;
+* ``tokens.json`` - the tokens the wording bought: input, output and their sum per
+  played episode, the tokens one model turn carried and the cell's sums;
+* ``action_trajectory.json`` - what the episodes *did*: the ``tool_calls``
+  sequence the harness booked and its consecutive-duplicate-collapsed
+  ``tool_calls_deduped`` form, as the histogram of a cell's walks (every distinct
+  sequence with the number of episodes that walked it) and the mean number of
+  times each action appears in one.
 
 Not ``energy_series``: one thin line per run is a per-model figure, and five
 models' runs on one clock would be a wall of ink.
@@ -150,9 +159,13 @@ COMBINED_FOLDER = "combined_figures"
 
 #: The processed numbers the panels are drawn from, one JSON file per figure
 #: family, written into the combined folder next to the figures (`write_plots_json`).
+#: ``tokens.json`` and ``action_trajectory.json`` are the two files of numbers no
+#: panel draws yet: the tokens an episode bought, and the trajectory it walked.
 COMPLETION_JSON = "completion.json"
 LATENCY_JSON = "latency.json"
 ENERGY_JSON = "energy.json"
+TOKENS_JSON = "tokens.json"
+TRAJECTORY_JSON = "action_trajectory.json"
 
 #: One marker shape per model in the combined trade-off plane; the colour there
 #: stays the wording, so shape is what tells two models apart.
@@ -176,6 +189,20 @@ def _model_from_path(path, root):
     if folder == os.path.abspath(root):
         return "unknown"
     return os.path.basename(folder) or "unknown"
+
+
+def _action_names(value):
+    """The action names of a recorded ``tool_calls`` list, never ``None``.
+
+    ``reporting`` books the names of the tool calls that succeeded, in the order the
+    model asked for them, so ``tool_calls`` is the walk itself and
+    ``tool_calls_deduped`` the same walk with consecutive repetitions collapsed. A
+    summary that predates the key, or an episode that got no call answered, is an
+    empty walk and not a hole.
+    """
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(name) for name in value]
 
 
 def collect(log_folder, points_field="points_v2"):
@@ -226,6 +253,14 @@ def collect(log_folder, points_field="points_v2"):
             "s_llm": llm_stats.get("mean"),
             "s_tool": tool_stats.get("mean"),
             "s_episode": summary.get("episode_time"),
+            # Tokens: the two counters the harness keeps per episode, input and
+            # output summed over the turns - and never recomputed here.
+            "in_tokens": summary.get("total_input_tokens"),
+            "out_tokens": summary.get("total_output_tokens"),
+            # The walk itself, in the order the model asked for it, and the same
+            # walk with consecutive repeats collapsed (`reporting.dedupe`).
+            "trajectory": _action_names(summary.get("tool_calls")),
+            "trajectory_deduped": _action_names(summary.get("tool_calls_deduped")),
         })
         episodes.append(episode)
     return episodes
@@ -234,6 +269,12 @@ def collect(log_folder, points_field="points_v2"):
 def _mean(values):
     numbers = [value for value in values if isinstance(value, (int, float))]
     return sum(numbers) / len(numbers) if numbers else None
+
+
+def _sum(values):
+    """The sum of the numbers that are there - ``None``, never 0, when none is."""
+    numbers = [value for value in values if isinstance(value, (int, float))]
+    return sum(numbers) if numbers else None
 
 
 def _sem(values):
@@ -310,6 +351,115 @@ def _cell_stats(items):
     }
 
 
+def _token_total(item):
+    """An episode's tokens consumed - input plus output - or ``None`` if either is gone."""
+    into, out = item.get("in_tokens"), item.get("out_tokens")
+    if not isinstance(into, (int, float)) or not isinstance(out, (int, float)):
+        return None
+    return into + out
+
+
+def _token_cell_stats(items):
+    """The tokens one cell bought: input, output and their sum, per played episode.
+
+    The counters are the harness's own - ``total_input_tokens`` and
+    ``total_output_tokens`` of the reply, summed over the episode's turns - so a
+    token figure here reads the same as the summary it came from and nothing is
+    re-tokenised. ``mean_tokens_per_llm_call`` is the tokens one *model turn*
+    carried (`no_of_llm_calls`, the number ``--max-steps`` bounds and the evaluation
+    calls a turn); an episode that never called the model has no such ratio and is
+    left out of that mean rather than counted as a zero - the same rule the error
+    count follows everywhere else here. An episode the backend answered with
+    ``llm_error`` spent nothing and is out of every mean for that reason.
+    """
+    played = [item for item in items if item["played"]]
+    totals = [_token_total(item) for item in played]
+    per_turn = [total / item["llm_calls"] for total, item in zip(totals, played)
+                if total is not None and isinstance(item["llm_calls"], int)
+                and item["llm_calls"] > 0]
+    return {
+        "n": len(items),
+        "played": len(played),
+        "errors": len(items) - len(played),
+        "mean_input_tokens": _mean([item.get("in_tokens") for item in played]),
+        "mean_output_tokens": _mean([item.get("out_tokens") for item in played]),
+        "mean_total_tokens": _mean(totals),
+        "sd_total_tokens": _sd(totals),
+        "sum_input_tokens": _sum([item.get("in_tokens") for item in played]),
+        "sum_output_tokens": _sum([item.get("out_tokens") for item in played]),
+        "sum_tokens": _sum(totals),
+        "mean_tokens_per_llm_call": _mean(per_turn),
+    }
+
+
+#: How the action names of one trajectory are joined into a JSON object key: the
+#: histogram of walks is a JSON object, so the sequence it keys has to be a string.
+TRAJECTORY_JOINER = " > "
+
+#: What the histogram calls a walk that answered without calling any tool - the join
+#: of an empty sequence is the empty string, which reads like a missing key. A
+#: ``silent_steps`` episode is exactly this: the model did speak, it just never
+#: asked for an action, and the cell has to show that instead of hiding it.
+TRAJECTORY_EMPTY = "(no tool calls)"
+
+
+def _trajectory_histogram(sequences):
+    """``{"a > b > c": episodes}`` of one cell, most walked first, ties alphabetical."""
+    counts = OrderedDict()
+    for sequence in sequences:
+        key = TRAJECTORY_JOINER.join(sequence) if sequence else TRAJECTORY_EMPTY
+        counts[key] = counts.get(key, 0) + 1
+    return OrderedDict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+def _action_means(sequences):
+    """``{action: mean number of times it appears in one walk}``, actions alphabetical."""
+    totals = OrderedDict()
+    for sequence in sequences:
+        for action in sequence:
+            totals[action] = totals.get(action, 0) + 1
+    return OrderedDict((action, totals[action] / len(sequences))
+                       for action in sorted(totals)) if sequences else OrderedDict()
+
+
+def _trajectory_cell_stats(items):
+    """The action trajectory a cell walked: the ``tool_calls`` of its episodes.
+
+    ``tool_calls`` is the walk the harness booked - the successful tool calls in the
+    order the model asked for them - and ``tool_calls_deduped`` the same walk with
+    consecutive repetitions collapsed (`reporting.dedupe`), so the difference of the
+    two lengths is the number of calls that only repeated the call before them.
+    A walk is a sequence, so the cell keeps the histogram and never a row per
+    episode: every distinct sequence with the number of played episodes that walked
+    it, most walked first, the names joined with `TRAJECTORY_JOINER`, and a walk
+    that called no tool at all counted under `TRAJECTORY_EMPTY`.
+    ``mean_action_counts`` is the same numbers counted per action instead of per
+    walk - how many times one action appears in an average episode.
+
+    ``mean_tool_calls`` is deliberately *not* repeated here: it is the summary's own
+    ``no_of_tool_calls``, which `_cell_stats` already carries, and two names for one
+    number are two numbers that can disagree.
+    """
+    played = [item for item in items if item["played"]]
+    walked = [item.get("trajectory") or [] for item in played]
+    deduped = [item.get("trajectory_deduped") or [] for item in played]
+    return {
+        "n": len(items),
+        "played": len(played),
+        "errors": len(items) - len(played),
+        "mean_tool_calls_deduped": _mean([len(sequence) for sequence in deduped]),
+        "mean_repeated_tool_calls":
+            _mean([len(sequence) - len(clean) for sequence, clean
+                   in zip(walked, deduped)]),
+        "mean_distinct_actions": _mean([len(set(sequence)) for sequence in walked]),
+        "mean_action_counts": _action_means(walked),
+        "mean_action_counts_deduped": _action_means(deduped),
+        "distinct_trajectories": len(_trajectory_histogram(walked)),
+        "trajectories": _trajectory_histogram(walked),
+        "trajectories_deduped": _trajectory_histogram(deduped),
+    }
+
+
 def _task_rank(task):
     """Catalogue order of a task, unknown tasks last (matrix stability)."""
     task_order = list(instructions.TASK_OBJECTIVES)
@@ -326,7 +476,12 @@ def aggregate(episodes):
     """``results[model][(preset, task)][level]`` -> `_cell_stats` of that cell.
 
     Ordered by preset, then by catalogue task order, then by level, so the figures
-    of two models (or two batches) line up bar for bar.
+    of two models (or two batches) line up bar for bar. The cell dict carries the
+    three families' numbers side by side - the bars' (`_cell_stats`), the tokens
+    (`_token_cell_stats`) and the action trajectory (`_trajectory_cell_stats`) -
+    because all three are counted from the same episode rows and one pass cannot
+    disagree with itself; the field tuples narrow them back down for each JSON
+    file (`write_plots_json`).
     """
     grouped = {}
     for episode in episodes:
@@ -341,7 +496,11 @@ def aggregate(episodes):
                                                     _task_rank(item[1]), item[1])):
             levels = OrderedDict()
             for level in level_order(cells[cell]):
-                levels[level] = _cell_stats(cells[cell][level])
+                items = cells[cell][level]
+                stats = _cell_stats(items)
+                stats.update(_token_cell_stats(items))
+                stats.update(_trajectory_cell_stats(items))
+                levels[level] = stats
             ordered[cell] = levels
         models[model] = ordered
     return models
@@ -1362,6 +1521,23 @@ COMPLETION_FIELDS = ("n", "played", "errors", "completed", "completion_rate",
 LATENCY_FIELDS = ("n", "played", "errors", "mean_llm_calls", "mean_tool_calls",
                   "mean_s_llm", "mean_s_tool", "mean_s_episode", "sem_s_episode",
                   "mean_llm_seconds", "mean_tool_seconds")
+#: The tokens a cell bought (``tokens.json``) - the per-episode means with the
+#: spread, the cell's sums, and what one model turn carried. ``mean_input_tokens``
+#: and ``sum_input_tokens`` are the context the wording cost, not a constant: a
+#: phrasing that keeps the episode open longer pays it again on every turn.
+TOKEN_FIELDS = ("n", "played", "errors", "mean_input_tokens", "mean_output_tokens",
+                "mean_total_tokens", "sd_total_tokens", "sum_input_tokens",
+                "sum_output_tokens", "sum_tokens", "mean_tokens_per_llm_call")
+#: The walk a cell's episodes took (``action_trajectory.json``) - the histogram of
+#: the ``tool_calls`` sequences and of their ``tool_calls_deduped`` form, plus the
+#: means a table or a panel needs without re-counting the histogram. ``mean_tool_calls``
+#: comes from `_cell_stats` (the summary's ``no_of_tool_calls``) so the count in this
+#: file is the same number as in ``latency.json``.
+TRAJECTORY_FIELDS = ("n", "played", "errors", "mean_tool_calls",
+                     "mean_tool_calls_deduped", "mean_repeated_tool_calls",
+                     "mean_distinct_actions", "mean_action_counts",
+                     "mean_action_counts_deduped", "distinct_trajectories",
+                     "trajectories", "trajectories_deduped")
 #: `_energy_cell_stats`' ``mean_points`` is left out on purpose: it averages the
 #: energy record's own ``points`` field, not the ``points_field`` score the score
 #: panels draw, so writing it next to ``completion.json`` would be two different
@@ -1373,7 +1549,14 @@ ENERGY_FIELDS = ("n", "n_ok", "played", "errors", "completed", "completion_rate"
 
 
 def _rounded(value):
-    """A float to three decimals for the JSON, as `write_table` rounds its CSV."""
+    """A float to three decimals for the JSON, as `write_table` rounds its CSV.
+
+    A dict is rounded value by value and keeps its order - ``stop_counts``,
+    ``mean_action_counts`` and the trajectory histograms are objects inside the cell
+    and must not be flattened into one number.
+    """
+    if isinstance(value, dict):
+        return OrderedDict((key, _rounded(item)) for key, item in value.items())
     return round(value, 3) if isinstance(value, float) else value
 
 
@@ -1407,13 +1590,17 @@ def _write_json(path, payload):
 
 
 def write_plots_json(out_folder, models, measured=None):
-    """The processed numbers behind the figures as three JSON files; returns paths.
+    """The processed numbers behind the figures as JSON files; returns their paths.
 
     One file per figure family, each ``{model: {"<preset>/<task>": {level: stats}}}``
     of the processed numbers that family's panels read: ``completion.json``
     (completion rate, score, stop-reason counts), ``latency.json`` (the three clocks
     with the counts they were averaged over), and - on a measured batch -
-    ``energy.json`` (the joule figures, the watts and their spread). The
+    ``energy.json`` (the joule figures, the watts and their spread). Two more carry
+    the numbers no panel draws yet, from the same cells and the same rows:
+    ``tokens.json`` (input, output and total tokens, per episode and as the cell's
+    sum, with the tokens one model turn carried) and ``action_trajectory.json``
+    (the ``tool_calls`` walk of the cell and its ``tool_calls_deduped`` form). The
     per-episode rows are not repeated in any of them: those are the raw data, and
     these files are the numbers the bars stand for. A batch that was not measured
     with ``gpu_energy_cons.py`` has no energy figure, so it gets no
@@ -1424,6 +1611,10 @@ def write_plots_json(out_folder, models, measured=None):
                     _cell_json(models, COMPLETION_FIELDS)),
         _write_json(os.path.join(out_folder, LATENCY_JSON),
                     _cell_json(models, LATENCY_FIELDS)),
+        _write_json(os.path.join(out_folder, TOKENS_JSON),
+                    _cell_json(models, TOKEN_FIELDS)),
+        _write_json(os.path.join(out_folder, TRAJECTORY_JSON),
+                    _cell_json(models, TRAJECTORY_FIELDS)),
     ]
     if measured:
         paths.append(_write_json(os.path.join(out_folder, ENERGY_JSON),
@@ -1440,7 +1631,8 @@ def write_combined(models, out_folder, dpi=150, points_field="points_v2", energy
     measured with ``gpu_energy_cons.py``, and then no ``energy_by_cell.png`` is
     written - a page of empty energy panels is not a figure. Next to the figures go
     the processed numbers they were drawn from, as ``completion.json``,
-    ``latency.json`` and (measured batches) ``energy.json`` (`write_plots_json`).
+    ``latency.json``, ``tokens.json``, ``action_trajectory.json`` and (measured
+    batches) ``energy.json`` (`write_plots_json`).
     """
     os.makedirs(out_folder, exist_ok=True)
     paths = [

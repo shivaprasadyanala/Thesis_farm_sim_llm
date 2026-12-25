@@ -191,11 +191,30 @@ Two folders under the batch folder:
   per preset/task cell, x = model, bars = wording, a shared y axis per column),
   `tradeoff_by_cell.png` (completion rate against mean episode time, one point per
   model x wording), plus the processed numbers those panels were drawn from as
-  three JSON files - `completion.json`, `latency.json` and (on a measured batch)
-  `energy.json`: per model, per `<preset>/<task>` cell, per wording, the
-  aggregated stats only (no per-episode rows).
+  JSON files - one per figure family: `completion.json`, `latency.json` and (on a
+  measured batch) `energy.json`, and two that no panel draws yet: `tokens.json`
+  and `action_trajectory.json`. All of them have the same shape - per model, per
+  `<preset>/<task>` cell, per wording - and hold the aggregated stats only (no
+  per-episode rows).
   `--combined-folder` moves this folder; by default it is a sibling of `figures/`,
   i.e. `<log-folder>/combined_figures`.
+
+  The two extra files are the numbers a wording comparison needs before there is a
+  panel for them:
+
+  * `tokens.json` - the tokens an episode bought: `mean_input_tokens`,
+    `mean_output_tokens`, `mean_total_tokens` with `sd_total_tokens`, the cell's
+    `sum_*` totals, and `mean_tokens_per_llm_call` (tokens per model turn - the
+    `no_of_llm_calls` denominator, not the tool calls).
+  * `action_trajectory.json` - the walk the episodes took, as the harness booked it:
+    `mean_tool_calls` (the summary's `no_of_tool_calls`, the same number as in
+    `latency.json`), `mean_tool_calls_deduped` (consecutive repeats collapsed,
+    `reporting.dedupe`) and `mean_repeated_tool_calls` (the calls dedupe removes),
+    `mean_distinct_actions`, `mean_action_counts` / `mean_action_counts_deduped`
+    (mean number of times one action appears in a walk) and the histograms
+    `trajectories` / `trajectories_deduped`: every distinct sequence of a cell with
+    the number of episodes that walked it, most walked first, the action names
+    joined with `" > "`.
 
 The figures keep the rules the tables are counted by: an `llm_error` episode never
 played, so it is out of the completion rate and out of every latency mean and is
